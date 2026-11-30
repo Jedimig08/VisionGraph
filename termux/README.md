@@ -139,3 +139,6 @@ For autostart, install the **Termux:Boot** app from F-Droid and open it once so 
 register. The installer places a script at `~/.termux/boot/visiongraph` that runs
 `visiongraph-service start` on every boot, starting both the viewer and `sshd`. Without
 Termux:Boot the boot hook will not run; use `visiongraph-service start` manually.
+Disable battery optimization for Termux so the service is not killed while the screen
+is off. If all CommandHub camera viewer slots are occupied, the viewer waits with
+backoff for a free slot before giving up.

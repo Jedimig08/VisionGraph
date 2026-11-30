@@ -171,12 +171,12 @@ class TermuxWebTests(unittest.TestCase):
             mock.patch.object(
                 processor,
                 "open_capture",
-                side_effect=[RuntimeError("one"), RuntimeError("two"), "capture"],
+                side_effect=[RuntimeError("one"), "capture"],
             ),
             mock.patch.object(termux_web.time, "sleep") as sleep,
         ):
             self.assertEqual(processor.open_capture_with_retry(), "capture")
-        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1.0, 2.0])
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5.0])
 
     def test_configure_stream_uses_overrides(self):
         cameras = [

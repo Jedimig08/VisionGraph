@@ -59,7 +59,7 @@ start_viewer() {
     echo "$pid" > "$PID_FILE"
     ready=0
     attempt=0
-    while [ "$attempt" -lt 40 ]; do
+    while [ "$attempt" -lt 80 ]; do
         if curl -fsS -m 1 "http://$HOST:$PORT/api/status" >/dev/null 2>&1; then
             ready=1
             break

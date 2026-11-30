@@ -354,15 +354,14 @@ class Processor:
         return capture
 
     def open_capture_with_retry(self):
-        delay = 1.0
         last_error = None
-        for _ in range(3):
+        for attempt in range(2):
             try:
                 return self.open_capture()
             except Exception as exc:
                 last_error = exc
-                time.sleep(delay)
-                delay = min(delay * 2, 4.0)
+                if attempt == 0:
+                    time.sleep(5.0)
         raise last_error
 
     def run(self, capture):
