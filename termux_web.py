@@ -90,11 +90,12 @@ input { padding: 8px; background: #0f172a; color: white; border: 1px solid #4755
 <img id="frame" src="frame.jpg" alt="camera">
 <h3>Setup</h3>
 <div class="row">
-<input id="setupWidth" type="number" min="1" step="1" style="width:95px" placeholder="width mm">
-<input id="setupHeight" type="number" min="1" step="1" style="width:95px" placeholder="height mm">
-<select id="setupCamera"></select>
-<select id="setupRes"></select>
-<input id="setupFps" type="number" min="0.2" step="0.1" style="width:80px" placeholder="fps">
+<span>Drawing area mm:</span>
+<input id="setupWidth" type="number" min="1" step="1" style="width:95px" placeholder="width">
+<input id="setupHeight" type="number" min="1" step="1" style="width:95px" placeholder="height">
+<span>Camera:</span><select id="setupCamera"></select>
+<span>Resolution:</span><select id="setupRes"></select>
+<span>FPS:</span><input id="setupFps" type="number" min="0.2" step="0.1" style="width:80px">
 <button onclick="applySetup()">Apply & Restart</button>
 <button onclick="restartService()">Restart</button>
 </div>
@@ -165,11 +166,13 @@ function applySetup() {
     body: JSON.stringify(body)
   }).then(r => r.json()).then(d => {
     document.getElementById('message').textContent = d.message;
+    if (d.applied) setTimeout(() => location.reload(), 3000);
   });
 }
 function restartService() {
   fetch('api/restart', {method: 'POST'}).then(r => r.json()).then(d => {
     document.getElementById('message').textContent = d.message;
+    setTimeout(() => location.reload(), 3000);
   });
 }
 document.getElementById('setupCamera').addEventListener('change', populateRes);
@@ -202,7 +205,7 @@ function action(path, body) {
     body: JSON.stringify(body)
   }).then(r => r.json()).then(d => {
     document.getElementById('message').textContent = d.message || JSON.stringify(d);
-    refresh();
+    setTimeout(refresh, 800);
   });
 }
 loadSetup();
@@ -470,7 +473,17 @@ class Processor:
     def confirm_calibration(self):
         with self.action_lock:
             confirmed = self.tracker.confirm_calibration()
-        return {"confirmed": confirmed, "message": "calibration locked" if confirmed else "calibration not ready"}
+        if confirmed:
+            return {"confirmed": True, "message": "calibration locked; only the carriage marker is tracked now"}
+        diagnostics = self.diagnostics_json()
+        return {
+            "confirmed": False,
+            "message": (
+                "calibration not ready: detected "
+                f"{diagnostics['detected_ids']}, observations "
+                f"{diagnostics['calibration_observations']}"
+            ),
+        }
 
     def clear_calibration(self):
         with self.action_lock:
@@ -486,6 +499,7 @@ class Processor:
             return None
         payload["drawing_area"] = [self.area_width, self.area_height]
         payload["resolution"] = list(self.resolution) if self.resolution else None
+        payload["camera_id"] = str(self.camera["id"]) if self.camera else None
         return payload
 
     def save_calibration(self, name):
@@ -533,7 +547,11 @@ class Processor:
             return {"message": "view mode must be raw or calibrated"}
         with self.action_lock:
             self.view_mode = mode
-        return {"message": f"view mode set to {mode}"}
+            calibrated = self.diagnostics.get("calibrated", False)
+        note = ""
+        if mode == "calibrated" and not calibrated:
+            note = "; calibration is not ready, so the raw frame is shown"
+        return {"message": f"view mode set to {mode}{note}"}
 
     def setup_json(self):
         with self.state_lock:

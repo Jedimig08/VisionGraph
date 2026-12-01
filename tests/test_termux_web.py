@@ -149,7 +149,21 @@ class TermuxWebTests(unittest.TestCase):
 
     def test_setup_panel_and_api(self):
         body = self.client.get("/").get_data(as_text=True)
-        for needle in ("setupWidth", "setupHeight", "setupCamera", "setupRes", "setupFps", "Apply & Restart", "restartService()"):
+        for needle in (
+            "Drawing area mm:",
+            "Camera:",
+            "Resolution:",
+            "FPS:",
+            "setupWidth",
+            "setupHeight",
+            "setupCamera",
+            "setupRes",
+            "setupFps",
+            "Apply & Restart",
+            "restartService()",
+            "setTimeout(refresh, 800)",
+            "location.reload(), 3000",
+        ):
             self.assertIn(needle, body)
         setup = self.client.get("/api/setup").get_json()
         self.assertEqual(setup["camera_id"], "0")
@@ -268,6 +282,15 @@ class TermuxWebTests(unittest.TestCase):
         self.assertIsNotNone(snapshot["updated_at"])
         self.assertTrue(snapshot["valid"])
         self.assertTrue(snapshot["calibrated"])
+
+    def test_confirm_and_view_messages_explain_state(self):
+        processor = termux_web.Processor(400, 300, 5)
+        result = processor.confirm_calibration()
+        self.assertFalse(result["confirmed"])
+        self.assertIn("calibration not ready", result["message"])
+        self.assertIn("detected", result["message"])
+        view = processor.set_view("calibrated")
+        self.assertIn("calibration is not ready", view["message"])
 
     def test_error_snapshot_and_result_diagnostics(self):
         processor = termux_web.Processor(400, 300, 5)
