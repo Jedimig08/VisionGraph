@@ -165,18 +165,11 @@ class TermuxWebTests(unittest.TestCase):
             "restarting viewer",
         )
 
-    def test_open_capture_retries_with_backoff(self):
+    def test_open_capture_does_not_retry(self):
         processor = termux_web.Processor(400, 300, 5)
-        with (
-            mock.patch.object(
-                processor,
-                "open_capture",
-                side_effect=[RuntimeError("one"), "capture"],
-            ),
-            mock.patch.object(termux_web.time, "sleep") as sleep,
-        ):
+        with mock.patch.object(processor, "open_capture", return_value="capture") as open_capture:
             self.assertEqual(processor.open_capture_with_retry(), "capture")
-        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5.0])
+        open_capture.assert_called_once_with()
 
     def test_configure_stream_uses_overrides(self):
         cameras = [

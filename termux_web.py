@@ -354,15 +354,7 @@ class Processor:
         return capture
 
     def open_capture_with_retry(self):
-        last_error = None
-        for attempt in range(2):
-            try:
-                return self.open_capture()
-            except Exception as exc:
-                last_error = exc
-                if attempt == 0:
-                    time.sleep(5.0)
-        raise last_error
+        return self.open_capture()
 
     def run(self, capture):
         interval = 1.0 / self.fps
@@ -374,17 +366,13 @@ class Processor:
                     self.last_error = "camera stream ended"
                     self.snapshot = self._error_snapshot("stream unavailable")
                 capture.release()
-                time.sleep(min(interval, 1.0))
-                retry_delay = 1.0
-                while self.running:
-                    try:
-                        capture = self.open_capture()
-                        break
-                    except Exception as exc:
-                        with self.state_lock:
-                            self.last_error = str(exc)
-                        time.sleep(retry_delay)
-                        retry_delay = min(retry_delay * 2, 30.0)
+                try:
+                    capture = self.open_capture()
+                except Exception as exc:
+                    with self.state_lock:
+                        self.last_error = str(exc)
+                        self.snapshot = self._error_snapshot("stream unavailable")
+                    return
                 continue
             now = time.monotonic()
             try:
