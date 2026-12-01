@@ -135,10 +135,8 @@ is available and how to stop it. The viewer PID is kept in
 `RES`, `HOST`, `PORT`). Empty `CAMERA_ID` and `RES` mean auto-select; edit the file or
 use the web Setup panel to change them.
 
-For autostart, install the **Termux:Boot** app from F-Droid and open it once so it can
-register. The installer places a script at `~/.termux/boot/visiongraph` that runs
-`visiongraph-service start` on every boot, starting both the viewer and `sshd`. Without
-Termux:Boot the boot hook will not run; use `visiongraph-service start` manually.
-Disable battery optimization for Termux so the service is not killed while the screen
-is off. If all CommandHub camera viewer slots are occupied, the viewer waits with
-backoff for a free slot before giving up.
+The installer adds guarded lines to `~/.bashrc`, so opening Termux starts `sshd` and
+the viewer if they are not already running. It also places an optional boot hook at
+`~/.termux/boot/visiongraph`; install **Termux:Boot** from F-Droid and open it once if
+you want them started at device boot without opening Termux first. Disable battery
+optimization for Termux so the service is not killed while the screen is off.

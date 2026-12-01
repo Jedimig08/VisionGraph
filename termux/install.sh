@@ -63,5 +63,13 @@ if [ ! -f "$CONFIG_FILE" ]; then
 fi
 
 echo "VisionGraph Termux files installed in $TARGET_DIR"
-echo "Boot autostart installed at ~/.termux/boot/visiongraph; install Termux:Boot from F-Droid to use it."
+if ! grep -q "visiongraph-service start" "$HOME/.bashrc" 2>/dev/null; then
+    printf '%s\n' \
+        "if ! pgrep -x sshd >/dev/null 2>&1; then sshd; fi" \
+        "if ! curl -fsS -m 1 http://127.0.0.1:5000/api/status >/dev/null 2>&1; then visiongraph-service start >/dev/null 2>&1; fi" \
+        >> "$HOME/.bashrc"
+fi
+
+echo "Shell startup hook installed in ~/.bashrc."
+echo "Optional boot hook at ~/.termux/boot/visiongraph needs the Termux:Boot app."
 "$PREFIX/bin/visiongraph-service" start
