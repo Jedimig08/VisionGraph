@@ -403,22 +403,37 @@ class LimitAreaDisplayTests(unittest.TestCase):
         self.assertEqual(top_left, (-999, -666))
         self.assertEqual(bottom_right, (1998, 1332))
 
-    def test_choose_limit_area_accepts_defaults(self):
+    def test_choose_limit_area_accepts_default_scales(self):
         with mock.patch("builtins.input", return_value=""):
             area = cv_stream.choose_limit_area(600, 400)
 
-        self.assertEqual(area.to_dict(), limit_area.default_for(600, 400).to_dict())
+        expected = limit_area.from_scales(600, 400, 2.0, 1.8)
+        self.assertEqual(area.to_dict(), expected.to_dict())
 
-    def test_choose_limit_area_allows_bounds_outside_the_marker_area(self):
-        answers = ["-50", "-20", "700", "450", "10"]
+    def test_choose_limit_area_uses_entered_scales(self):
+        with mock.patch("builtins.input", side_effect=["3", "2.5"]):
+            area = cv_stream.choose_limit_area(600, 400)
+
+        expected = limit_area.from_scales(600, 400, 3.0, 2.5)
+        self.assertEqual(area.bounds, expected.bounds)
+
+    def test_choose_limit_area_retries_invalid_scales(self):
+        with mock.patch("builtins.input", side_effect=["1", "2", "2", "1.8"]):
+            area = cv_stream.choose_limit_area(600, 400)
+
+        expected = limit_area.from_scales(600, 400, 2.0, 1.8)
+        self.assertEqual(area.bounds, expected.bounds)
+
+    def test_choose_limit_area_allows_advanced_absolute_bounds(self):
+        answers = ["a", "-50", "-20", "700", "450", "10"]
         with mock.patch("builtins.input", side_effect=answers):
             area = cv_stream.choose_limit_area(600, 400)
 
         self.assertEqual(area.bounds, (-50, -20, 700, 450))
         self.assertEqual(area.margin_mm, 10)
 
-    def test_choose_limit_area_retries_invalid_bounds(self):
-        answers = ["0", "0", "0", "0", "0", "-50", "-20", "700", "450", "10"]
+    def test_choose_limit_area_advanced_retries_invalid_bounds(self):
+        answers = ["a", "0", "0", "0", "0", "0", "-50", "-20", "700", "450", "10"]
         with mock.patch("builtins.input", side_effect=answers):
             area = cv_stream.choose_limit_area(600, 400)
 

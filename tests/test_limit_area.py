@@ -21,6 +21,27 @@ class LimitAreaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             limit_area.LimitArea(0, 0, 600, 400, -1)
 
+    def test_from_scales_centers_both_rectangles_on_the_marker_area(self):
+        area = limit_area.from_scales(600, 400, 2.0, 1.8)
+
+        self.assertEqual(area.bounds, (-300, -200, 900, 600))
+        self.assertAlmostEqual(area.margin_x_mm, 60)
+        self.assertAlmostEqual(area.margin_y_mm, 40)
+        self.assertTrue(area.inside_core(-240, -160))
+        self.assertFalse(area.inside_core(-290, 0))
+        self.assertFalse(area.contains(-301, 0))
+
+    def test_from_scales_rejects_bad_scales(self):
+        with self.assertRaises(ValueError):
+            limit_area.from_scales(600, 400, 0.9, 0.8)
+        with self.assertRaises(ValueError):
+            limit_area.from_scales(600, 400, 1.5, 1.8)
+
+    def test_round_trip_preserves_per_axis_margins(self):
+        area = limit_area.LimitArea(-100, -50, 700, 450, 60, 60, 40)
+
+        self.assertEqual(limit_area.LimitArea.from_dict(area.to_dict()).to_dict(), area.to_dict())
+
     def test_core_excludes_the_warning_band(self):
         area = limit_area.LimitArea(0, 0, 600, 400, 50)
 

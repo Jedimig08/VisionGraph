@@ -79,46 +79,77 @@ def choose_marker_area_dimensions():
 choose_drawing_dimensions = choose_marker_area_dimensions
 
 
-def choose_limit_area(marker_width, marker_height):
-    """Ask for the machine's working rectangle in marker-area millimetres.
+def prompt_number(label, default_value):
+    """Ask for one finite number, accepting an empty answer as the default."""
+    while True:
+        try:
+            answer = input(f"{label} [Enter for {default_value:g}]: ").strip()
+        except EOFError:
+            answer = ""
+        if not answer:
+            return default_value
+        try:
+            value = float(answer)
+        except ValueError:
+            print("Enter a finite number.")
+            continue
+        if not math.isfinite(value):
+            print("Enter a finite number.")
+            continue
+        return value
 
-    The limits are independent of calibration and may lie outside the marker
-    area. Empty answers accept the inset default.
-    """
+
+def choose_limit_area_absolute(marker_width, marker_height):
+    """Ask for raw limit bounds and warning margins in millimetres."""
     default = limit_area.default_for(marker_width, marker_height)
-    prompts = (
-        ("xmin_mm", "minimum X", default.xmin_mm),
-        ("ymin_mm", "minimum Y", default.ymin_mm),
-        ("xmax_mm", "maximum X", default.xmax_mm),
-        ("ymax_mm", "maximum Y", default.ymax_mm),
-        ("margin_mm", "warning margin", default.margin_mm),
+    fields = (
+        ("xmin_mm", "Limit-area minimum X (mm)", default.xmin_mm),
+        ("ymin_mm", "Limit-area minimum Y (mm)", default.ymin_mm),
+        ("xmax_mm", "Limit-area maximum X (mm)", default.xmax_mm),
+        ("ymax_mm", "Limit-area maximum Y (mm)", default.ymax_mm),
+        ("margin_mm", "Limit-area warning margin (mm)", default.margin_mm),
     )
     while True:
-        values = {}
-        for key, label, default_value in prompts:
-            while True:
-                try:
-                    answer = input(
-                        f"Limit-area {label} (mm) [Enter for {default_value:g}]: "
-                    ).strip()
-                except EOFError:
-                    answer = ""
-                if not answer:
-                    values[key] = default_value
-                    break
-                try:
-                    values[key] = float(answer)
-                except ValueError:
-                    print("Enter a finite number.")
-                    continue
-                if not math.isfinite(values[key]):
-                    print("Enter a finite number.")
-                    continue
-                break
+        values = {
+            key: prompt_number(label, default_value)
+            for key, label, default_value in fields
+        }
         try:
             return limit_area.LimitArea(**values)
         except ValueError as exc:
             print(f"Invalid limit area: {exc}; try again.")
+
+
+def choose_limit_area(marker_width, marker_height):
+    """Ask for scale factors, with raw millimetre entry as an advanced option."""
+    while True:
+        try:
+            answer = input(
+                "Limit-area scale vs marker area "
+                "[Enter for 2, 'a' for advanced]: "
+            ).strip()
+        except EOFError:
+            answer = ""
+        if answer.lower() in ("a", "advanced"):
+            return choose_limit_area_absolute(marker_width, marker_height)
+        if not answer:
+            limit_scale = 2.0
+        else:
+            try:
+                limit_scale = float(answer)
+            except ValueError:
+                print("Enter a finite number or 'a' for advanced entry.")
+                continue
+            if not math.isfinite(limit_scale):
+                print("Enter a finite number.")
+                continue
+        warning_scale = prompt_number("Warning scale vs marker area", 1.8)
+        try:
+            return limit_area.from_scales(
+                marker_width, marker_height, limit_scale, warning_scale
+            )
+        except ValueError as exc:
+            print(f"Invalid scales: {exc}; try again.")
 
 
 def make_tracker(output_size, calibration=None):

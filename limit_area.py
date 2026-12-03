@@ -24,6 +24,8 @@ class LimitArea:
     xmax_mm: float
     ymax_mm: float
     margin_mm: float = 0.0
+    margin_x_mm: float | None = None
+    margin_y_mm: float | None = None
 
     def __post_init__(self):
         values = (
@@ -39,11 +41,22 @@ class LimitArea:
             raise ValueError("Limit-area minimums must be below maximums")
         if values[4] < 0:
             raise ValueError("Limit-area margin cannot be negative")
+        margin_x = values[4] if self.margin_x_mm is None else float(self.margin_x_mm)
+        margin_y = values[4] if self.margin_y_mm is None else float(self.margin_y_mm)
+        if (
+            not math.isfinite(margin_x)
+            or not math.isfinite(margin_y)
+            or margin_x < 0
+            or margin_y < 0
+        ):
+            raise ValueError("Limit-area margins must be finite and non-negative")
         object.__setattr__(self, "xmin_mm", values[0])
         object.__setattr__(self, "ymin_mm", values[1])
         object.__setattr__(self, "xmax_mm", values[2])
         object.__setattr__(self, "ymax_mm", values[3])
-        object.__setattr__(self, "margin_mm", values[4])
+        object.__setattr__(self, "margin_mm", margin_x)
+        object.__setattr__(self, "margin_x_mm", margin_x)
+        object.__setattr__(self, "margin_y_mm", margin_y)
 
     @property
     def bounds(self):
@@ -62,8 +75,8 @@ class LimitArea:
         """Whether a pose is outside the warning band at the edges."""
         return (
             self.contains(x_mm, y_mm)
-            and self.xmin_mm + self.margin_mm <= x_mm <= self.xmax_mm - self.margin_mm
-            and self.ymin_mm + self.margin_mm <= y_mm <= self.ymax_mm - self.margin_mm
+            and self.xmin_mm + self.margin_x_mm <= x_mm <= self.xmax_mm - self.margin_x_mm
+            and self.ymin_mm + self.margin_y_mm <= y_mm <= self.ymax_mm - self.margin_y_mm
         )
 
     def to_dict(self):
@@ -73,6 +86,8 @@ class LimitArea:
             "xmax_mm": self.xmax_mm,
             "ymax_mm": self.ymax_mm,
             "margin_mm": self.margin_mm,
+            "margin_x_mm": self.margin_x_mm,
+            "margin_y_mm": self.margin_y_mm,
         }
 
     @classmethod
@@ -85,7 +100,12 @@ class LimitArea:
                 payload["ymin_mm"],
                 payload["xmax_mm"],
                 payload["ymax_mm"],
-                payload.get("margin_mm", 0.0),
+                payload.get(
+                    "margin_mm",
+                    payload.get("margin_x_mm", 0.0),
+                ),
+                payload.get("margin_x_mm"),
+                payload.get("margin_y_mm"),
             )
         except KeyError as exc:
             raise ValueError(f"Limit area is missing {exc.args[0]}") from exc
@@ -105,6 +125,44 @@ def default_for(marker_width_mm, marker_height_mm, margin_mm=None):
     if margin * 2 >= min(width, height):
         raise ValueError("Limit-area margin is too large for the marker area")
     return LimitArea(margin, margin, width - margin, height - margin, margin)
+
+
+def from_scales(marker_width_mm, marker_height_mm, limit_scale=2.0, warning_scale=1.8):
+    """Build rectangles centered on the marker area using scale factors.
+
+    ``limit_scale=2`` makes the limit rectangle twice the marker size;
+    ``warning_scale=1.8`` puts the warning boundary inside it. Both rectangles
+    share the marker area's centre.
+    """
+    width = float(marker_width_mm)
+    height = float(marker_height_mm)
+    if not math.isfinite(width) or not math.isfinite(height) or width <= 0 or height <= 0:
+        raise ValueError("Marker-area dimensions must be finite and positive")
+    limit_scale = float(limit_scale)
+    warning_scale = float(warning_scale)
+    if not math.isfinite(limit_scale) or limit_scale < 1:
+        raise ValueError("Limit scale must be at least 1")
+    if (
+        not math.isfinite(warning_scale)
+        or warning_scale < 1
+        or warning_scale > limit_scale
+    ):
+        raise ValueError("Warning scale must be between 1 and the limit scale")
+    limit_width = width * limit_scale
+    limit_height = height * limit_scale
+    xmin = (width - limit_width) / 2.0
+    ymin = (height - limit_height) / 2.0
+    margin_x = (limit_scale - warning_scale) * width / 2.0
+    margin_y = (limit_scale - warning_scale) * height / 2.0
+    return LimitArea(
+        xmin,
+        ymin,
+        xmin + limit_width,
+        ymin + limit_height,
+        margin_x,
+        margin_x,
+        margin_y,
+    )
 
 
 def load(path=None):
