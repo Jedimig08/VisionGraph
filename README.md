@@ -1,6 +1,17 @@
 # VisionGraph
 A low-cost camera-feedback polargraph controlled by a phone and ESP32.
 
+## Branches
+
+- `termux` (this branch) is the phone-runtime branch: `termux_web.py`, the
+  `termux/` service scripts, a fixed `http://127.0.0.1:8080` CommandHub URL, and
+  phone-side pose/calibration fields (`camera_id`, `marker_area`,
+  `inside_marker_area`).
+- `main` is the PC development branch: `cv_stream.py` with automatic calibration
+  matching by camera and resolution, the marker-area/machine-limit-area split,
+  `limit_area.py`, and zeroconf CommandHub discovery. Shared modules are kept in
+  sync between the two branches.
+
 ## Concept
 
 VisionGraph uses a camera to track markers for a polargraph. In the current

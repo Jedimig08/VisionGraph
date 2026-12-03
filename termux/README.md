@@ -1,7 +1,14 @@
 # VisionGraph on Termux
 
-This branch contains the Termux-specific files. The PC client (`cv_stream.py`) and the
-shared computer-vision modules remain unchanged.
+This is the phone-runtime branch. It adds `termux_web.py`, the `termux/` service
+scripts, a fixed local CommandHub URL, and the phone-side calibration and pose
+fields (`camera_id`, `marker_area`, `inside_marker_area`, with legacy
+`drawing_area`/`inside_drawing_area` aliases).
+
+The PC client (`cv_stream.py`) and shared modules mirror `main`, including
+automatic calibration matching by camera and resolution, the separation of the
+calibration marker area from the machine limit area, and `limit_area.py`. Only
+the phone-side files listed above are specific to this branch.
 
 ## 1. Set up sshd on the phone
 

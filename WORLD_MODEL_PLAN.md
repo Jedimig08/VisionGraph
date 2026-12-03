@@ -6,6 +6,11 @@ Build a data-only world model of the VisionGraph polargraph: learn from real log
 
 Immediate scope: guardrails, data logging, and a premade bootstrap motion algorithm on the phone. Model discovery, autonomy, and RL come later.
 
+## Branch layout
+
+- `main` is the PC development branch: `cv_stream.py`, calibration auto-matching by camera and resolution, `marker_area` vs machine `limit_area`, `limit_area.py`, and the PC tests. It discovers CommandHub over zeroconf.
+- `termux` is the phone-runtime branch built on the same shared code: `termux_web.py`, the `termux/` service scripts, a fixed local CommandHub URL, and phone-side pose/calibration fields. Shared modules are kept in sync with `main`.
+
 ## 2. Decisions made
 
 | Topic | Decision |
