@@ -60,8 +60,9 @@ The machine's limit area is separate from the marker area and may be smaller or
 larger than it. It is stored at `~/.config/visiongraph/limit_area.json`; when no
 file exists, startup asks for two scale factors relative to the marker area:
 the limit scale (`2` means a rectangle twice the marker size) and the warning
-scale (`1.8`, which must be between 1 and the limit scale). Both rectangles are
-centered on the marker area, so the warning band is the difference between
+scale (`1.8`; it must be positive and no larger than the limit scale, and a
+value below `1` puts the warning rectangle inside the marker area). Both
+rectangles are centered on the marker area, so the warning band is the difference between
 them. Press Enter to accept `2` and `1.8`, or type `a` at the first prompt to
 enter raw minimum/maximum X/Y and per-axis warning margins in millimetres. In
 the calibrated view the marker area is outlined in yellow and the limit area in

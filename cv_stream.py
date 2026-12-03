@@ -88,6 +88,7 @@ def prompt_number(label, default_value):
             answer = ""
         if not answer:
             return default_value
+        answer = answer.replace(",", ".")
         try:
             value = float(answer)
         except ValueError:
@@ -136,20 +137,21 @@ def choose_limit_area(marker_width, marker_height):
             limit_scale = 2.0
         else:
             try:
-                limit_scale = float(answer)
+                limit_scale = float(answer.replace(",", "."))
             except ValueError:
                 print("Enter a finite number or 'a' for advanced entry.")
                 continue
             if not math.isfinite(limit_scale):
                 print("Enter a finite number.")
                 continue
-        warning_scale = prompt_number("Warning scale vs marker area", 1.8)
-        try:
-            return limit_area.from_scales(
-                marker_width, marker_height, limit_scale, warning_scale
-            )
-        except ValueError as exc:
-            print(f"Invalid scales: {exc}; try again.")
+        while True:
+            warning_scale = prompt_number("Warning scale vs marker area", 1.8)
+            try:
+                return limit_area.from_scales(
+                    marker_width, marker_height, limit_scale, warning_scale
+                )
+            except ValueError as exc:
+                print(f"Invalid warning scale: {exc}; try again.")
 
 
 def make_tracker(output_size, calibration=None):

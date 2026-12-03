@@ -140,14 +140,14 @@ def from_scales(marker_width_mm, marker_height_mm, limit_scale=2.0, warning_scal
         raise ValueError("Marker-area dimensions must be finite and positive")
     limit_scale = float(limit_scale)
     warning_scale = float(warning_scale)
-    if not math.isfinite(limit_scale) or limit_scale < 1:
-        raise ValueError("Limit scale must be at least 1")
+    if not math.isfinite(limit_scale) or limit_scale <= 0:
+        raise ValueError("Limit scale must be positive")
     if (
         not math.isfinite(warning_scale)
-        or warning_scale < 1
+        or warning_scale <= 0
         or warning_scale > limit_scale
     ):
-        raise ValueError("Warning scale must be between 1 and the limit scale")
+        raise ValueError("Warning scale must be positive and no larger than the limit scale")
     limit_width = width * limit_scale
     limit_height = height * limit_scale
     xmin = (width - limit_width) / 2.0

@@ -78,7 +78,7 @@ The model represents the whole loop — command, relay, motors, cables, carriage
 ## 6. Phase 0 — Guardrails, logging, bootstrap (now)
 
 **`guardrail.py`** (pure logic, Flask-free):
-- Config: either scale factors (`limit_scale=2`, `warning_scale=1.8`, both centered on the marker area, converted to bounds plus per-axis margins) or raw `{xmin_mm, ymin_mm, xmax_mm, ymax_mm, margin_x_mm, margin_y_mm}`. `POST /api/guardrail/config` appends a new `area_versions` row; the latest row is active. Validate finite, `min < max`, `1 <= warning_scale <= limit_scale`. The limit area is **not** required to fit inside the marker area; bounds outside it are allowed but homography extrapolation there is less reliable.
+- Config: either scale factors (`limit_scale=2`, `warning_scale=1.8`, both centered on the marker area, converted to bounds plus per-axis margins) or raw `{xmin_mm, ymin_mm, xmax_mm, ymax_mm, margin_x_mm, margin_y_mm}`. `POST /api/guardrail/config` appends a new `area_versions` row; the latest row is active. Validate finite, `min < max`, `0 < warning_scale <= limit_scale`. The limit area is **not** required to fit inside the marker area; bounds outside it are allowed but homography extrapolation there is less reliable.
 - State: `DISARMED -> ARMED -> STOPPED` (latched). Arming requires confirmed calibration, loaded config, fresh valid pose.
 - On every new pose (in `Processor.run` after line 397): outside rectangle, invalid/unreliable/predicted for > N frames, calibration cleared, or stream lost -> hard stop.
 - Command choke point: manual, bootstrap, and future model commands all pass through the gate; only `ARMED` passes.

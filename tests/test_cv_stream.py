@@ -417,11 +417,18 @@ class LimitAreaDisplayTests(unittest.TestCase):
         expected = limit_area.from_scales(600, 400, 3.0, 2.5)
         self.assertEqual(area.bounds, expected.bounds)
 
-    def test_choose_limit_area_retries_invalid_scales(self):
-        with mock.patch("builtins.input", side_effect=["1", "2", "2", "1.8"]):
+    def test_choose_limit_area_retries_only_the_warning_scale(self):
+        with mock.patch("builtins.input", side_effect=["1", "2", "0.9"]):
             area = cv_stream.choose_limit_area(600, 400)
 
-        expected = limit_area.from_scales(600, 400, 2.0, 1.8)
+        expected = limit_area.from_scales(600, 400, 1.0, 0.9)
+        self.assertEqual(area.bounds, expected.bounds)
+
+    def test_choose_limit_area_accepts_comma_decimals(self):
+        with mock.patch("builtins.input", side_effect=["1", "0,9"]):
+            area = cv_stream.choose_limit_area(600, 400)
+
+        expected = limit_area.from_scales(600, 400, 1.0, 0.9)
         self.assertEqual(area.bounds, expected.bounds)
 
     def test_choose_limit_area_allows_advanced_absolute_bounds(self):
