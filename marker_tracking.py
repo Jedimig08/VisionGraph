@@ -98,14 +98,15 @@ def normalize_calibration(payload):
     if len(output_size) != 2 or min(output_size) < 2:
         raise ValueError("Calibration output size must be at least 2x2 pixels")
 
+    raw_marker_area = payload.get("marker_area", payload.get("drawing_area"))
     try:
-        drawing_area = tuple(float(value) for value in payload["drawing_area"])
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError("Calibration drawing area is missing or malformed") from exc
-    if len(drawing_area) != 2 or any(
-        not math.isfinite(value) or value <= 0 for value in drawing_area
+        marker_area = tuple(float(value) for value in raw_marker_area)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Calibration marker area is missing or malformed") from exc
+    if len(marker_area) != 2 or any(
+        not math.isfinite(value) or value <= 0 for value in marker_area
     ):
-        raise ValueError("Calibration drawing area must be finite positive numbers")
+        raise ValueError("Calibration marker area must be finite positive numbers")
 
     resolution = payload.get("resolution")
     if resolution is not None:
@@ -116,13 +117,21 @@ def normalize_calibration(payload):
         if len(resolution) != 2 or min(resolution) < 1:
             raise ValueError("Calibration camera resolution must be positive")
 
+    camera_id = payload.get("camera_id")
+    if camera_id is not None:
+        camera_id = str(camera_id)
+        if not camera_id:
+            raise ValueError("Calibration camera ID cannot be empty")
+
     return {
         "version": CALIBRATION_VERSION,
         "homography": homography.tolist(),
         "sources": sources,
         "output_size": output_size,
-        "drawing_area": drawing_area,
+        "marker_area": marker_area,
+        "drawing_area": marker_area,
         "resolution": resolution,
+        "camera_id": camera_id,
     }
 
 

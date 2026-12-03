@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 import cv_stream
+import limit_area
 import marker_tracking
 
 
@@ -84,7 +85,9 @@ class MarkerIdMergeTests(unittest.TestCase):
 
         self.assertIs(display_frame, corrected)
         warp.assert_called_once_with(frame, result.calibration, result.output_size)
-        draw.assert_called_once_with(corrected, result, result.calibration)
+        draw.assert_called_once_with(
+            corrected, result, result.calibration, None, None
+        )
 
     def test_warp_perspective_changes_source_image_coordinates(self):
         frame = np.zeros((8, 8, 3), dtype=np.uint8)
@@ -160,7 +163,7 @@ class MarkerIdMergeTests(unittest.TestCase):
                 pose=pose,
             )
 
-        draw_pose.assert_called_once_with(display_frame, pose)
+        draw_pose.assert_called_once_with(display_frame, pose, None)
 
     def test_open_stream_retries_until_camera_is_available(self):
         unavailable_stream = mock.Mock()
@@ -207,9 +210,9 @@ class CalibrationKeyTests(unittest.TestCase):
         tracker.calibration_output_size = (1000, 667)
         return tracker
 
-    def save_payload(self, name="bench"):
+    def save_payload(self, name="bench", camera_id="0"):
         message, saved_name, payload = cv_stream.save_calibration_key(
-            self.calibrated_tracker(), 600, 400, 1920, 1080, name
+            self.calibrated_tracker(), 600, 400, 1920, 1080, name, camera_id
         )
         self.assertIn("saved", message)
         self.assertEqual(saved_name, name)
@@ -218,11 +221,13 @@ class CalibrationKeyTests(unittest.TestCase):
     def test_save_key_writes_homography_cutout_and_capture_settings(self):
         payload = self.save_payload()
 
-        self.assertEqual(payload["drawing_area"], (600.0, 400.0))
+        self.assertEqual(payload["marker_area"], (600.0, 400.0))
         self.assertEqual(payload["resolution"], (1920, 1080))
+        self.assertEqual(payload["camera_id"], "0")
         stored = cv_stream.calibration_store.load("bench")
         self.assertEqual(stored["resolution"], [1920, 1080])
         self.assertEqual(stored["output_size"], [1000, 667])
+        self.assertEqual(stored["camera_id"], "0")
 
     def test_save_key_catalogs_multiple_named_calibrations(self):
         self.save_payload("bench")
@@ -304,31 +309,75 @@ class CalibrationKeyTests(unittest.TestCase):
         self.assertIsNone(payload)
         self.assertFalse(tracker.calibration_confirmed)
 
-    def test_startup_prompt_accepts_saved_calibration_by_default(self):
-        self.save_payload("bench")
-        with mock.patch("builtins.input", return_value=""):
-            calibration = cv_stream.choose_startup_calibration()
+    def test_find_matching_calibrations_matches_camera_and_resolution(self):
+        self.save_payload("bench", camera_id="0")
 
-        self.assertIsNotNone(calibration)
-        name, payload = calibration
+        matches = cv_stream.find_matching_calibrations("0", (1920, 1080))
+
+        self.assertEqual([name for name, _ in matches], ["bench"])
+        self.assertEqual(cv_stream.find_matching_calibrations("1", (1920, 1080)), [])
+        self.assertEqual(cv_stream.find_matching_calibrations("0", (640, 480)), [])
+
+    def test_resolve_startup_auto_loads_a_match_without_prompting_for_dimensions(self):
+        self.save_payload("bench", camera_id="0")
+
+        with (
+            mock.patch("builtins.input", return_value=""),
+            mock.patch.object(
+                cv_stream,
+                "choose_marker_area_dimensions",
+                side_effect=AssertionError("should not ask"),
+            ),
+        ):
+            result = cv_stream.resolve_startup_calibration(
+                {"id": "0"}, [(1920, 1080)]
+            )
+
+        name, calibration, index, area, output_size = result
         self.assertEqual(name, "bench")
-        self.assertEqual(payload["drawing_area"], (600.0, 400.0))
-        self.assertEqual(payload["resolution"], (1920, 1080))
+        self.assertEqual(index, 0)
+        self.assertEqual(area, (600.0, 400.0))
+        self.assertEqual(output_size, (1000, 667))
+        self.assertIsNotNone(calibration)
+        self.assertEqual(cv_stream.calibration_store.last_name(), "bench")
 
-    def test_startup_prompt_can_start_fresh(self):
-        self.save_payload("bench")
-        with mock.patch("builtins.input", return_value="0"):
-            self.assertIsNone(cv_stream.choose_startup_calibration())
+    def test_resolve_startup_starts_fresh_when_nothing_matches(self):
+        self.save_payload("bench", camera_id="0")
 
-    def test_startup_prompt_defaults_to_last_used_profile(self):
-        self.save_payload("bench")
-        self.save_payload("floor")
+        with (
+            mock.patch("builtins.input", return_value=""),
+            mock.patch.object(
+                cv_stream,
+                "choose_marker_area_dimensions",
+                return_value=(600, 400),
+            ) as choose_area,
+        ):
+            result = cv_stream.resolve_startup_calibration(
+                {"id": "1"}, [(1920, 1080)]
+            )
+
+        self.assertEqual(result[0], None)
+        self.assertEqual(result[1], None)
+        self.assertEqual(result[3], (600, 400))
+        choose_area.assert_called_once_with()
+
+    def test_resolve_startup_prefers_last_used_match(self):
+        self.save_payload("bench", camera_id="0")
+        self.save_payload("floor", camera_id="0")
         cv_stream.calibration_store.mark_used("bench")
 
         with mock.patch("builtins.input", return_value=""):
-            calibration = cv_stream.choose_startup_calibration()
+            result = cv_stream.resolve_startup_calibration(
+                {"id": "0"}, [(1920, 1080)]
+            )
 
-        self.assertEqual(calibration[0], "bench")
+        self.assertEqual(result[0], "bench")
+
+    def test_default_calibration_name_sanitizes_camera_id(self):
+        self.assertEqual(
+            cv_stream.default_calibration_name("0/front", (640, 480)),
+            "cam-0_front-640x480",
+        )
 
     def test_prompt_new_name_defaults_to_current_profile(self):
         with mock.patch("builtins.input", return_value=""):
@@ -341,6 +390,39 @@ class CalibrationKeyTests(unittest.TestCase):
                 cv_stream.prompt_new_calibration_name("bench"),
                 "floor",
             )
+
+
+class LimitAreaDisplayTests(unittest.TestCase):
+    def test_limit_rect_pixels_uses_marker_area_scale(self):
+        working_area = limit_area.LimitArea(-600, -400, 1200, 800)
+
+        top_left, bottom_right = cv_stream.limit_rect_pixels(
+            (600, 400), working_area, (1000, 667)
+        )
+
+        self.assertEqual(top_left, (-999, -666))
+        self.assertEqual(bottom_right, (1998, 1332))
+
+    def test_choose_limit_area_accepts_defaults(self):
+        with mock.patch("builtins.input", return_value=""):
+            area = cv_stream.choose_limit_area(600, 400)
+
+        self.assertEqual(area.to_dict(), limit_area.default_for(600, 400).to_dict())
+
+    def test_choose_limit_area_allows_bounds_outside_the_marker_area(self):
+        answers = ["-50", "-20", "700", "450", "10"]
+        with mock.patch("builtins.input", side_effect=answers):
+            area = cv_stream.choose_limit_area(600, 400)
+
+        self.assertEqual(area.bounds, (-50, -20, 700, 450))
+        self.assertEqual(area.margin_mm, 10)
+
+    def test_choose_limit_area_retries_invalid_bounds(self):
+        answers = ["0", "0", "0", "0", "0", "-50", "-20", "700", "450", "10"]
+        with mock.patch("builtins.input", side_effect=answers):
+            area = cv_stream.choose_limit_area(600, 400)
+
+        self.assertEqual(area.bounds, (-50, -20, 700, 450))
 
 
 if __name__ == "__main__":

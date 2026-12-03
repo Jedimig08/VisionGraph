@@ -58,5 +58,9 @@ def select_resolution(camera, resolution=None):
     return width, height
 
 
-def output_size_for_area(width, height):
+def output_size_for_marker_area(width, height):
     return marker_tracking.output_size_for_area(width, height)
+
+
+def output_size_for_area(width, height):
+    return output_size_for_marker_area(width, height)

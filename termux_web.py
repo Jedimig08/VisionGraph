@@ -278,6 +278,7 @@ class Processor:
             "reliability": 0.0,
             "predicted": False,
             "prediction_age_seconds": 0.0,
+            "inside_marker_area": False,
             "inside_drawing_area": False,
             "refined": False,
             "fit_error_px": None,
@@ -424,7 +425,8 @@ class Processor:
             "reliability": estimate.reliability,
             "predicted": bool(estimate.predicted),
             "prediction_age_seconds": estimate.prediction_age_seconds,
-            "inside_drawing_area": bool(estimate.inside_drawing_area),
+            "inside_marker_area": bool(estimate.inside_marker_area),
+            "inside_drawing_area": bool(estimate.inside_marker_area),
             "refined": bool(estimate.refined),
             "fit_error_px": estimate.fit_error_px,
             "calibrated": bool(result.calibrated),
@@ -461,6 +463,7 @@ class Processor:
                 "last_error": self.last_error,
                 "view_mode": self.view_mode,
                 "calibration_name": self.calibration_name,
+                "marker_area": [self.area_width, self.area_height],
                 "drawing_area": [self.area_width, self.area_height],
                 "output_size": list(self.output_size),
                 "updated_at": self.snapshot.get("updated_at"),
@@ -497,6 +500,7 @@ class Processor:
             payload = self.tracker.export_calibration()
         if payload is None:
             return None
+        payload["marker_area"] = [self.area_width, self.area_height]
         payload["drawing_area"] = [self.area_width, self.area_height]
         payload["resolution"] = list(self.resolution) if self.resolution else None
         payload["camera_id"] = str(self.camera["id"]) if self.camera else None

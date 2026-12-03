@@ -94,10 +94,11 @@ service config and restarts the viewer; **Restart** restarts with the saved sett
 ## 5. HTTP API
 
 - `GET /api/pose` — `x_mm`, `y_mm`, `angle_deg`, `raw_angle_deg`, `valid`, `reason`,
-  `reliability`, `predicted`, `prediction_age_seconds`, `inside_drawing_area`,
-  `refined`, `fit_error_px`, calibration flags, and timestamp.
+  `reliability`, `predicted`, `prediction_age_seconds`, `inside_marker_area`
+  (plus the legacy `inside_drawing_area`), `refined`, `fit_error_px`, calibration
+  flags, and timestamp.
 - `GET /api/status` — camera and resolution, target and actual FPS, stream state, last
-  error, view mode, calibration name, drawing area, output size, and `updated_at`.
+  error, view mode, calibration name, marker area (legacy `drawing_area`), output size, and `updated_at`.
 - `GET /api/diagnostics` — detected/missing/remembered marker IDs, tracked IDs,
   calibration observation counts, rejected contour count, per-marker reliability,
   calibration flags, last error, and `updated_at`.
@@ -106,7 +107,7 @@ service config and restarts the viewer; **Restart** restarts with the saved sett
 - `POST /api/calibration/confirm`, `/api/calibration/clear`, `/api/calibration/save`
   `{"name": "..."}`, `/api/calibration/load` `{"name": "..."}`.
 - `POST /api/view` `{"mode": "raw"|"calibrated"}`.
-- `GET /api/setup` — current drawing area, FPS, camera list with resolutions, and
+- `GET /api/setup` — current marker area, FPS, camera list with resolutions, and
   selected camera/resolution.
 - `POST /api/setup`
   `{"width":600,"height":400,"camera_id":"0","res":"640x480","fps":2}` — validates and
