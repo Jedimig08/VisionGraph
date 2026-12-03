@@ -117,7 +117,12 @@ class CircularAngleSmoother:
 
 @dataclass(frozen=True)
 class PoseEstimatorConfig:
-    """Physical and filtering settings for carriage pose estimation."""
+    """Pose settings; the width/height describe the calibrated marker area.
+
+    The machine's limit area is tracked separately and is not part of this
+    calibration. ``drawing_width_mm`` and ``drawing_height_mm`` are legacy
+    names for the marker-area dimensions.
+    """
 
     drawing_width_mm: float
     drawing_height_mm: float
@@ -166,6 +171,14 @@ class PoseEstimatorConfig:
         if not isinstance(self.subpixel, subpixel_refiner.SubpixelRefinerConfig):
             raise TypeError("subpixel must be a SubpixelRefinerConfig")
 
+    @property
+    def marker_width_mm(self):
+        return self.drawing_width_mm
+
+    @property
+    def marker_height_mm(self):
+        return self.drawing_height_mm
+
 
 @dataclass(frozen=True)
 class PoseEstimate:
@@ -181,13 +194,18 @@ class PoseEstimate:
     angle_deg: float | None = None
     raw_angle_deg: float | None = None
     reliability: float = 0.0
-    inside_drawing_area: bool = False
+    inside_marker_area: bool = False
     refined: bool = False
     fit_error_px: float | None = None
     refinement_reason: str = ""
     predicted: bool = False
     prediction_age_seconds: float = 0.0
     corners_px: np.ndarray | None = field(default=None, repr=False)
+
+    @property
+    def inside_drawing_area(self):
+        """Deprecated alias for ``inside_marker_area``."""
+        return self.inside_marker_area
 
 
 class PoseEstimator:
@@ -364,7 +382,7 @@ class PoseEstimator:
             angle_deg=smoothed_angle,
             raw_angle_deg=raw_angle,
             reliability=reliability,
-            inside_drawing_area=inside,
+            inside_marker_area=inside,
             refined=refined,
             fit_error_px=fit_error,
             refinement_reason=refinement_reason,

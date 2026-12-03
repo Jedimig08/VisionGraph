@@ -1,6 +1,15 @@
 # VisionGraph
 A low-cost camera-feedback polargraph controlled by a phone and ESP32.
 
+## Branches
+
+- `main` — PC development branch. Holds `cv_stream.py`, calibration matching,
+  the marker/limit area separation, `limit_area.py`, and the PC test suite.
+  CommandHub discovery here uses zeroconf.
+- `termux` — phone-runtime branch built on the PC code. Adds `termux_web.py`,
+  the `termux/` service scripts, a fixed local CommandHub URL, and phone-side
+  pose/calibration fields. Shared files mirror `main`.
+
 ## Concept
 
 VisionGraph uses a camera to track markers for a polargraph. In the current
@@ -29,17 +38,31 @@ Install dependencies with `python -m pip install -r requirements.txt`, then run
 available; otherwise it discovers a local CommandHub service. It selects the
 best reported camera by default, prompting you to choose a camera and then a
 starting resolution. Press Enter at either prompt to accept the recommended
-camera or largest resolution. Press `f` to toggle fullscreen, `c` to confirm a ready calibration and lock it,
-`s` to save the calibration under a name, `l` to pick a saved calibration from the catalog, `r` to clear the
-lock and marker history and recalibrate, `v` to toggle between the full camera frame and the calibrated area,
-or `q` to quit. The calibrated area is shown by default.
+camera or largest resolution. After the camera and resolution are chosen, the
+client automatically loads a saved calibration that matches that camera ID and
+resolution; if none matches, it asks for the marker-area dimensions and starts
+a fresh calibration. Press `f` to toggle fullscreen, `c` to confirm a ready
+calibration and lock it, `s` to save the calibration under a name, `l` to pick a
+saved calibration from the catalog, `r` to clear the lock and marker history and
+recalibrate, `v` to toggle between the full camera frame and the calibrated
+area, or `q` to quit. The calibrated area is shown by default.
 If the camera stream is temporarily unavailable, the client keeps retrying
 every three seconds and reconnects if the stream drops.
-At startup, enter the drawing-area width and height (unless you load a saved
-calibration, which supplies them). The corrected image
-preserves their aspect ratio with its longest edge scaled to 1000 pixels. The
-outward-facing corners of the four corner markers align exactly with the four
-corners of the corrected view.
+
+At startup, enter the marker-area width and height (unless a saved calibration
+supplies them). The marker area is the region bounded by the four corner
+markers; it belongs to calibration and sets the millimetre scale of pose
+estimates. The corrected image preserves its aspect ratio with its longest edge
+scaled to 1000 pixels, and the outward-facing corners of the corner markers
+align exactly with the four corners of the corrected view.
+
+The machine's limit area is separate from the marker area and may be smaller or
+larger than it. It is stored at `~/.config/visiongraph/limit_area.json`; when no
+file exists, startup asks for the limit rectangle (minimum X/Y, maximum X/Y,
+and warning margin), accepting a default inset inside the marker area when you
+press Enter. In the calibrated view the marker area is outlined in yellow and
+the limit area in orange. A carriage pose outside either area is flagged on
+screen.
 
 ## Manual Carriage Control
 
@@ -99,15 +122,18 @@ the lock and recollects calibration observations at any time.
 
 Calibrations are stored in a named catalog at
 `~/.config/visiongraph/calibrations.json`, so you can keep several setups and
-switch between them. Press `s` once calibration is ready and enter a name (Enter
-keeps the current name, so pressing `s` then Enter updates it) to write the
-homography, the calibrated cutout size, the drawing area, and the camera
-resolution. At startup the client shows the catalog; pick a number to load that
-calibration, or `0` to start a fresh one. The last used name is the default.
-Loading restores everything as a locked calibration, so the homography and
-cutout are not recalculated. Press `l` during a run to pick another saved
-calibration after pressing `r`; press `0` to cancel. A saved calibration is tied
-to its camera resolution and corner-marker positions; if those change, the lock
+switch between them. Press `s` once calibration is ready and enter a name; the
+default is `cam-<camera_id>-<WxH>`, and pressing `s` again with that name updates
+it. A saved calibration records the homography, the calibrated cutout size, the
+marker area, the camera ID, and the camera resolution. The machine limit area is
+not part of the calibration. At startup the client finds a saved calibration
+with the same camera ID and resolution and loads it without prompting; when
+several match, the last used one wins. If nothing matches, the marker-area
+dimensions are requested and a new calibration is started. Loading restores
+everything as a locked calibration, so the homography and cutout are not
+recalculated. Press `l` during a run to manually pick another saved calibration
+after pressing `r`; press `0` to cancel. A saved calibration is tied to its
+camera ID, resolution, and corner-marker positions; if those change, the lock
 is cleared and calibration starts again.
 
 The app defaults to the largest camera resolution, tries higher resolutions if

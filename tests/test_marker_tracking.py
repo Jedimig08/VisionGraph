@@ -392,6 +392,15 @@ class CalibrationPersistenceTests(MarkerTrackerTests):
         payload["resolution"] = [2000, 1000]
         return tracker, result, payload
 
+    def test_normalize_prefers_marker_area_over_legacy_drawing_area(self):
+        _tracker, _result, payload = self.saved_payload()
+        payload["marker_area"] = [800.0, 500.0]
+
+        normalized = marker_tracking.normalize_calibration(payload)
+
+        self.assertEqual(normalized["marker_area"], (800.0, 500.0))
+        self.assertEqual(normalized["drawing_area"], (800.0, 500.0))
+
     def test_export_returns_nothing_without_a_calibration(self):
         tracker = marker_tracking.MarkerTracker(output_size=(1000, 667))
         self.assertIsNone(tracker.export_calibration())
