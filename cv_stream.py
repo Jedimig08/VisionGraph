@@ -9,7 +9,6 @@ os.environ["QT_QPA_PLATFORM"] = "xcb"
 
 import cv2
 import numpy as np
-import calibration_store
 import camera_select
 import limit_area
 import marker_tracking
@@ -171,224 +170,14 @@ def make_pose_estimator(area_width, area_height, output_size):
     )
 
 
-def calibration_detail(payload):
-    """Describe a saved payload for the selection menu, or mark it unusable."""
-    try:
-        normalized = marker_tracking.normalize_calibration(payload)
-    except (ValueError, TypeError):
-        return " (unusable)"
-    width, height = normalized["marker_area"]
-    details = [
-        f"marker area {width:g}x{height:g} mm",
-        f"cutout {normalized['output_size'][0]}x{normalized['output_size'][1]}",
-    ]
-    if normalized.get("camera_id"):
-        details.append(f"camera {normalized['camera_id']}")
-    if normalized.get("resolution"):
-        resolution = normalized["resolution"]
-        details.append(f"{resolution[0]}x{resolution[1]}")
-    return " (" + ", ".join(details) + ")"
-
-
-def prompt_calibration_name(names, default_name=None, none_label="Cancel"):
-    """Show a numbered catalog and return the chosen name, or None for ``none``."""
-    print("Saved calibrations:")
-    for index, name in enumerate(names, start=1):
-        print(f"  {index}. {name}{calibration_detail(calibration_store.load(name))}")
-    print(f"  0. {none_label}")
-
-    default_index = (
-        names.index(default_name) + 1 if default_name in names else 1 if names else 0
-    )
-    while True:
-        try:
-            choice = input(
-                f"Choose calibration [0-{len(names)}, Enter for "
-                f"{default_index}]: "
-            ).strip()
-        except EOFError:
-            choice = ""
-        if not choice:
-            return names[default_index - 1] if default_index else None
-        if choice in ("0", "n", "no"):
-            return None
-        try:
-            index = int(choice)
-        except ValueError:
-            index = -1
-        if 1 <= index <= len(names):
-            return names[index - 1]
-        print(f"Enter a number from 0 to {len(names)}.")
-
-
-def find_matching_calibrations(camera_id, resolution, path=None):
-    """Return usable saved calibrations for this camera and resolution."""
-    if resolution is None:
-        return []
-    resolution = tuple(int(value) for value in resolution)
-    camera_id = str(camera_id) if camera_id is not None else ""
-    try:
-        names = calibration_store.names(path)
-    except (OSError, ValueError) as exc:
-        print(f"Could not read saved calibrations: {exc}")
-        return []
-    matches = []
-    for name in names:
-        try:
-            payload = calibration_store.load(name, path)
-            if payload is None:
-                continue
-            normalized = marker_tracking.normalize_calibration(payload)
-        except (OSError, ValueError, TypeError):
-            continue
-        if str(normalized.get("camera_id") or "") != camera_id:
-            continue
-        if normalized.get("resolution") != resolution:
-            continue
-        matches.append((name, normalized))
-    return matches
-
-
-def resolve_startup_calibration(camera, resolutions):
-    """Choose a resolution and load a matching calibration without prompting.
-
-    Returns ``(name, calibration, resolution_index, marker_area, output_size)``.
-    A fresh calibration is started when no saved profile matches the camera and
-    resolution. Marker area belongs to calibration; the machine limit area is
-    handled separately.
-    """
+def choose_startup_settings(resolutions):
+    """Choose a resolution and marker area, starting with a fresh calibration."""
     resolution_index = choose_starting_resolution(resolutions)
-    width, height = resolutions[resolution_index]
-    camera_id = str(camera.get("id", ""))
-    matches = find_matching_calibrations(camera_id, (width, height))
-    if matches:
-        try:
-            last = calibration_store.last_name()
-        except (OSError, ValueError):
-            last = None
-        matches.sort(key=lambda item: (item[0] != last, item[0]))
-        name, calibration = matches[0]
-        try:
-            calibration_store.mark_used(name)
-        except OSError:
-            pass
-        print(
-            f"Auto-loaded calibration '{name}' for camera {camera_id} "
-            f"at {width}x{height}"
-        )
-        return (
-            name,
-            calibration,
-            resolution_index,
-            calibration["marker_area"],
-            calibration["output_size"],
-        )
-    print(
-        f"No saved calibration matches camera {camera_id} at {width}x{height}; "
-        "starting a new one"
-    )
     marker_width, marker_height = choose_marker_area_dimensions()
     return (
-        None,
-        None,
         resolution_index,
         (marker_width, marker_height),
         setup_config.output_size_for_marker_area(marker_width, marker_height),
-    )
-
-
-def default_calibration_name(camera_id, resolution):
-    """Generate the deterministic name used for a camera/resolution pair."""
-    safe_id = "".join(
-        char if char.isalnum() or char in "-_" else "_"
-        for char in str(camera_id)
-    )
-    return f"cam-{safe_id}-{resolution[0]}x{resolution[1]}"
-
-
-def prompt_new_calibration_name(default_name=None):
-    suggestion = default_name or "calibration"
-    try:
-        answer = input(
-            f"Save calibration as [Enter for '{suggestion}']: "
-        ).strip()
-    except EOFError:
-        answer = ""
-    return answer or suggestion
-
-
-def save_calibration_key(
-    tracker, area_width, area_height, width, height, name, camera_id=None
-):
-    """Persist the current homography, cutout, and capture settings by name."""
-    payload = tracker.export_calibration()
-    if payload is None:
-        return "Calibration is not ready to save yet", None, None
-    payload["marker_area"] = [area_width, area_height]
-    payload["resolution"] = [width, height]
-    payload["camera_id"] = str(camera_id) if camera_id is not None else None
-    try:
-        normalized = marker_tracking.normalize_calibration(payload)
-        destination = calibration_store.save(name, payload)
-    except (OSError, ValueError) as exc:
-        return f"Could not save calibration: {exc}", None, None
-    return (
-        f"Calibration saved as '{name}' to {destination}",
-        name,
-        normalized,
-    )
-
-
-def load_calibration_key(tracker, resolution=None):
-    """Pick a saved calibration from the catalog and restore it."""
-    try:
-        names = calibration_store.names()
-    except (OSError, ValueError) as exc:
-        return f"Could not read saved calibrations: {exc}", None, None
-    if not names:
-        return "No saved calibrations found", None, None
-    try:
-        last = calibration_store.last_name()
-    except (OSError, ValueError):
-        last = None
-    name = prompt_calibration_name(
-        names,
-        default_name=last,
-        none_label="Cancel",
-    )
-    if name is None:
-        return "Load cancelled", None, None
-    try:
-        normalized = marker_tracking.normalize_calibration(
-            calibration_store.load(name)
-        )
-    except (OSError, ValueError, TypeError) as exc:
-        return f"Could not load saved calibration '{name}': {exc}", None, None
-    saved_resolution = normalized["resolution"]
-    if (
-        resolution is not None
-        and saved_resolution is not None
-        and saved_resolution != tuple(resolution)
-    ):
-        return (
-            "Saved calibration uses a different camera resolution; "
-            "restart to apply it",
-            None,
-            None,
-        )
-    try:
-        tracker.import_calibration(normalized)
-    except (ValueError, TypeError) as exc:
-        return f"Could not load saved calibration '{name}': {exc}", None, None
-    try:
-        calibration_store.mark_used(name)
-    except OSError:
-        pass
-    return (
-        f"Loaded saved calibration '{name}': homography and cutout locked; "
-        "press R to recalibrate",
-        name,
-        normalized,
     )
 
 
@@ -659,12 +448,10 @@ def main():
     camera_id = str(camera.get("id", ""))
     resolutions = camera_select.choose_resolution_steps(camera)
     (
-        calibration_name,
-        calibration,
         resolution_index,
         (marker_width, marker_height),
         output_size,
-    ) = resolve_startup_calibration(camera, resolutions)
+    ) = choose_startup_settings(resolutions)
     width, height = resolutions[resolution_index]
     marker_area = (marker_width, marker_height)
     print(
@@ -689,9 +476,7 @@ def main():
     requested_fps = FPS_LEVELS[fps_index]
 
     detector = marker_tracking.ArucoMarkerDetector()
-    tracker = make_tracker(output_size, calibration)
-    if calibration is not None:
-        print("Loaded saved homography and cutout (locked); press R to recalibrate")
+    tracker = make_tracker(output_size)
     pose = make_pose_estimator(marker_width, marker_height, output_size)
     stream_url = camera_select.stream_url(camera, width, height, requested_fps)
     print(
@@ -719,13 +504,7 @@ def main():
                 print("Couldn't read stream; reconnecting...")
                 cap.release()
                 cap = open_stream(stream_url)
-                reusable = (
-                    calibration
-                    if calibration is not None
-                    and calibration.get("resolution") == (width, height)
-                    else None
-                )
-                tracker = make_tracker(output_size, reusable)
+                tracker = make_tracker(output_size)
                 pose.reset()
                 frame_times.clear()
                 now = time.monotonic()
@@ -768,25 +547,7 @@ def main():
                         camera, width, height, requested_fps
                     )
                     cap = open_stream(stream_url)
-                    matches = [
-                        (name, payload)
-                        for name, payload in find_matching_calibrations(
-                            camera_id, (width, height)
-                        )
-                        if payload["marker_area"] == (marker_width, marker_height)
-                        and payload["output_size"] == output_size
-                    ]
-                    if matches:
-                        calibration_name, calibration = matches[0]
-                        print(
-                            f"Auto-loaded calibration '{calibration_name}' "
-                            f"for camera {camera_id} at {width}x{height}"
-                        )
-                        tracker = make_tracker(output_size, calibration)
-                    else:
-                        calibration_name = None
-                        calibration = None
-                        tracker = make_tracker(output_size)
+                    tracker = make_tracker(output_size)
                     pose.reset()
                     frame_times.clear()
                     last_fps_evaluation = time.monotonic()
@@ -839,10 +600,7 @@ def main():
             if show_full_frame or result.calibration is None:
                 view_label = "View: full camera frame"
             elif getattr(result, "calibration_confirmed", False):
-                view_label = "View: calibrated area (locked"
-                if calibration_name:
-                    view_label += f": {calibration_name}"
-                view_label += ")"
+                view_label = "View: calibrated area (locked)"
             else:
                 view_label = "View: calibrated area"
             cv2.putText(
@@ -882,51 +640,8 @@ def main():
                 show_full_frame = not show_full_frame
             if key == ord("c"):
                 print(confirm_calibration_key(tracker))
-            if key == ord("s"):
-                default_name = (
-                    calibration_name
-                    if calibration_name
-                    else default_calibration_name(camera_id, (width, height))
-                )
-                name = prompt_new_calibration_name(default_name)
-                message, saved_name, payload = save_calibration_key(
-                    tracker,
-                    marker_width,
-                    marker_height,
-                    width,
-                    height,
-                    name,
-                    camera_id,
-                )
-                print(message)
-                if payload is not None:
-                    calibration_name = saved_name
-                    calibration = payload
-            if key == ord("l"):
-                message, loaded_name, payload = load_calibration_key(
-                    tracker, (width, height)
-                )
-                print(message)
-                if payload is not None:
-                    saved_area = payload["marker_area"]
-                    if (
-                        saved_area != marker_area
-                        or payload["output_size"] != output_size
-                    ):
-                        marker_width, marker_height = saved_area
-                        marker_area = saved_area
-                        output_size = payload["output_size"]
-                        pose = make_pose_estimator(
-                            marker_width, marker_height, output_size
-                        )
-                    calibration_name = loaded_name
-                    calibration = payload
-                    pose.reset()
-                    calibration_started = time.monotonic()
             if key == ord("r"):
                 tracker = make_tracker(output_size)
-                calibration_name = None
-                calibration = None
                 pose.reset()
                 calibration_started = time.monotonic()
                 print(

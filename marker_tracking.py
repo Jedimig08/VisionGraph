@@ -380,6 +380,8 @@ class MarkerTracker:
         max_velocity_rate=2.0,
         prediction_window_seconds=1.0,
         carriage_id=4,
+        auto_confirm=True,
+        auto_confirm_seconds=2.0,
     ):
         if not math.isfinite(float(association_radius_rate)) or association_radius_rate <= 0:
             raise ValueError("Association radius rate must be positive")
@@ -392,6 +394,11 @@ class MarkerTracker:
             or prediction_window_seconds < 0
         ):
             raise ValueError("Prediction window cannot be negative")
+        if (
+            not math.isfinite(float(auto_confirm_seconds))
+            or auto_confirm_seconds < 0
+        ):
+            raise ValueError("Auto-confirm delay cannot be negative")
         self.cv2 = cv2_module
         self.expected_ids = tuple(expected_ids)
         self.corner_ids = tuple(corner_ids)
@@ -430,6 +437,10 @@ class MarkerTracker:
         self.locked_calibration = None
         self.locked_sources = None
         self.locked_output_size = output_size
+        self.auto_confirm = bool(auto_confirm)
+        self.auto_confirm_seconds = float(auto_confirm_seconds)
+        self._pending_since = None
+        self._last_confirm_at = None
 
     @property
     def tracked_ids(self):
@@ -439,7 +450,7 @@ class MarkerTracker:
         return self.expected_ids
 
     def confirm_calibration(self):
-        """Lock the current homography after human inspection.
+        """Lock the current homography.
 
         Returns False when no calibration exists yet.  Corner markers stay
         detected afterwards, but only to notice movement that unlocks again.
@@ -457,6 +468,29 @@ class MarkerTracker:
             self.memory.pop(marker_id, None)
             self.tracks[marker_id] = None
         return True
+
+    def _auto_confirm_if_ready(self, live, now):
+        if not self.auto_confirm:
+            return
+        if self.calibration is None or self.calibration_confirmed:
+            self._pending_since = None
+            return
+        if any(marker_id not in live for marker_id in self.corner_ids):
+            self._pending_since = None
+            return
+        if self._pending_since is None:
+            self._pending_since = now
+            return
+        if now - self._pending_since < self.auto_confirm_seconds:
+            return
+        if (
+            self._last_confirm_at is not None
+            and now - self._last_confirm_at < self.auto_confirm_seconds
+        ):
+            return
+        if self.confirm_calibration():
+            self._last_confirm_at = now
+            self._pending_since = None
 
     def export_calibration(self):
         """Return the current homography and cutout as a serializable payload."""
@@ -760,6 +794,9 @@ class MarkerTracker:
             moved = self._invalidate_if_moved(live, live_corners, frame_shape)
         if self.calibration is None and not moved:
             self._make_calibration(frame_shape)
+        if moved:
+            self._pending_since = None
+        self._auto_confirm_if_ready(live, now)
 
         missing = tuple(
             marker_id for marker_id in self.tracked_ids if marker_id not in live

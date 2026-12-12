@@ -472,6 +472,73 @@ class CalibrationPersistenceTests(MarkerTrackerTests):
             marker_tracking.normalize_calibration(unsupported_version)
 
 
+class AutoConfirmTests(MarkerTrackerTests):
+    def update_at(self, tracker, now, marker_ids=None, centers=None):
+        if marker_ids is None:
+            marker_ids = marker_tracking.EXPECTED_MARKER_IDS
+        corners, ids = self.frame_detections(marker_ids, centers)
+        return tracker.update(corners, ids, 0, self.frame_shape, now=now)
+
+    def pending_tracker(self, **kwargs):
+        tracker = marker_tracking.MarkerTracker(
+            output_size=marker_tracking.output_size_for_area(600, 400),
+            **kwargs,
+        )
+        for frame_index in range(3):
+            result = self.update_at(tracker, frame_index / 10)
+        self.assertTrue(result.calibration_pending)
+        return tracker, result
+
+    def test_pending_calibration_confirms_after_two_seconds(self):
+        tracker, _result = self.pending_tracker()
+        result = self.update_at(tracker, 1.9)
+        self.assertTrue(result.calibration_pending)
+        self.assertFalse(result.calibration_confirmed)
+
+        result = self.update_at(tracker, 2.2)
+        self.assertFalse(result.calibration_pending)
+        self.assertTrue(result.calibration_confirmed)
+        self.assertEqual(set(result.tracked_ids), {tracker.carriage_id})
+
+    def test_missing_corner_resets_the_confirmation_timer(self):
+        tracker, _result = self.pending_tracker()
+        result = self.update_at(tracker, 2.1, marker_ids=(1, 2, 3, 4))
+        self.assertTrue(result.calibration_pending)
+        result = self.update_at(tracker, 2.5)
+        self.assertTrue(result.calibration_pending)
+        result = self.update_at(tracker, 4.5)
+        self.assertTrue(result.calibration_confirmed)
+
+    def test_invalidation_reconfirms_only_after_a_new_stable_window(self):
+        tracker, _result = self.pending_tracker()
+        self.update_at(tracker, 2.2)
+        self.assertTrue(tracker.calibration_confirmed)
+
+        moved = dict(self.centers)
+        moved[0] = (250, 250)
+        for now in (2.3, 2.4, 2.5, 2.6, 2.7):
+            result = self.update_at(tracker, now, centers=moved)
+        self.assertFalse(result.calibration_confirmed)
+        self.assertTrue(result.calibration_pending)
+
+        result = self.update_at(tracker, 4.7, centers=moved)
+        self.assertTrue(result.calibration_confirmed)
+
+    def test_auto_confirm_can_be_disabled(self):
+        tracker, _result = self.pending_tracker(auto_confirm=False)
+        result = self.update_at(tracker, 20.0)
+        self.assertTrue(result.calibration_pending)
+        self.assertTrue(tracker.confirm_calibration())
+        self.assertTrue(tracker.calibration_confirmed)
+
+    def test_auto_confirm_delay_is_validated(self):
+        with self.assertRaises(ValueError):
+            marker_tracking.MarkerTracker(
+                output_size=marker_tracking.output_size_for_area(600, 400),
+                auto_confirm_seconds=-1,
+            )
+
+
 class DetectorTests(unittest.TestCase):
     def test_merges_ids_across_processing_methods_without_duplicates(self):
         detector = marker_tracking.ArucoMarkerDetector.__new__(
