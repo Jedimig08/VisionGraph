@@ -1,7 +1,9 @@
 """Run live ArUco tracking and multi-frame surface calibration."""
 
+import argparse
 import os
 import math
+import sys
 import time
 from collections import deque
 
@@ -9,11 +11,10 @@ os.environ["QT_QPA_PLATFORM"] = "xcb"
 
 import cv2
 import numpy as np
+import argv_config
 import camera_select
-import limit_area
 import marker_tracking
 import pose_estimator
-import setup_config
 
 os.environ["QT_QPA_FONTDIR"] = "/usr/share/fonts"
 
@@ -26,131 +27,6 @@ PREDICTED_DISPLAY_SECONDS = 0.3
 
 configure_aruco_params = marker_tracking.configure_aruco_params
 merge_marker_ids = marker_tracking.merge_marker_ids
-
-
-def choose_starting_resolution(resolutions):
-    print("Available starting resolutions (largest first):")
-    for option, (option_width, option_height) in enumerate(resolutions, start=1):
-        print(f"  {option}. {option_width}x{option_height}")
-
-    while True:
-        try:
-            choice = input(
-                f"Choose starting resolution [1-{len(resolutions)}, Enter for largest]: "
-            ).strip()
-        except EOFError:
-            return 0
-
-        if not choice:
-            return 0
-        try:
-            index = int(choice) - 1
-        except ValueError:
-            index = -1
-        if 0 <= index < len(resolutions):
-            return index
-        print(f"Enter a number from 1 to {len(resolutions)}, or press Enter for the largest.")
-
-
-def choose_marker_area_dimensions():
-    """Ask for the physical size of the area bounded by the corner markers."""
-    dimensions = []
-    for label in ("width", "height"):
-        while True:
-            try:
-                value = float(input(f"Marker-area {label} (mm): ").strip())
-            except EOFError as exc:
-                raise RuntimeError("Marker-area dimensions are required for calibration") from exc
-            except ValueError:
-                print("Enter a positive number.")
-                continue
-            try:
-                setup_config.validate_dimensions(value, value)
-            except ValueError:
-                print("Enter a finite positive number.")
-                continue
-            dimensions.append(value)
-            break
-
-    return tuple(dimensions)
-
-
-choose_drawing_dimensions = choose_marker_area_dimensions
-
-
-def prompt_number(label, default_value):
-    """Ask for one finite number, accepting an empty answer as the default."""
-    while True:
-        try:
-            answer = input(f"{label} [Enter for {default_value:g}]: ").strip()
-        except EOFError:
-            answer = ""
-        if not answer:
-            return default_value
-        answer = answer.replace(",", ".")
-        try:
-            value = float(answer)
-        except ValueError:
-            print("Enter a finite number.")
-            continue
-        if not math.isfinite(value):
-            print("Enter a finite number.")
-            continue
-        return value
-
-
-def choose_limit_area_absolute(marker_width, marker_height):
-    """Ask for raw limit bounds and warning margins in millimetres."""
-    default = limit_area.default_for(marker_width, marker_height)
-    fields = (
-        ("xmin_mm", "Limit-area minimum X (mm)", default.xmin_mm),
-        ("ymin_mm", "Limit-area minimum Y (mm)", default.ymin_mm),
-        ("xmax_mm", "Limit-area maximum X (mm)", default.xmax_mm),
-        ("ymax_mm", "Limit-area maximum Y (mm)", default.ymax_mm),
-        ("margin_mm", "Limit-area warning margin (mm)", default.margin_mm),
-    )
-    while True:
-        values = {
-            key: prompt_number(label, default_value)
-            for key, label, default_value in fields
-        }
-        try:
-            return limit_area.LimitArea(**values)
-        except ValueError as exc:
-            print(f"Invalid limit area: {exc}; try again.")
-
-
-def choose_limit_area(marker_width, marker_height):
-    """Ask for scale factors, with raw millimetre entry as an advanced option."""
-    while True:
-        try:
-            answer = input(
-                "Limit-area scale vs marker area "
-                "[Enter for 2, 'a' for advanced]: "
-            ).strip()
-        except EOFError:
-            answer = ""
-        if answer.lower() in ("a", "advanced"):
-            return choose_limit_area_absolute(marker_width, marker_height)
-        if not answer:
-            limit_scale = 2.0
-        else:
-            try:
-                limit_scale = float(answer.replace(",", "."))
-            except ValueError:
-                print("Enter a finite number or 'a' for advanced entry.")
-                continue
-            if not math.isfinite(limit_scale):
-                print("Enter a finite number.")
-                continue
-        while True:
-            warning_scale = prompt_number("Warning scale vs marker area", 1.8)
-            try:
-                return limit_area.from_scales(
-                    marker_width, marker_height, limit_scale, warning_scale
-                )
-            except ValueError as exc:
-                print(f"Invalid warning scale: {exc}; try again.")
 
 
 def make_tracker(output_size, calibration=None):
@@ -167,17 +43,6 @@ def make_pose_estimator(area_width, area_height, output_size):
             drawing_height_mm=area_height,
             output_size=output_size,
         )
-    )
-
-
-def choose_startup_settings(resolutions):
-    """Choose a resolution and marker area, starting with a fresh calibration."""
-    resolution_index = choose_starting_resolution(resolutions)
-    marker_width, marker_height = choose_marker_area_dimensions()
-    return (
-        resolution_index,
-        (marker_width, marker_height),
-        setup_config.output_size_for_marker_area(marker_width, marker_height),
     )
 
 
@@ -439,41 +304,43 @@ def prepare_display_frame(
     return display_frame
 
 
-def main():
-    cameras = camera_select.get_cameras()
-    camera = camera_select.choose_starting_camera(
-        cameras,
-        default_camera=setup_config.select_camera(cameras),
-    )
-    camera_id = str(camera.get("id", ""))
-    resolutions = camera_select.choose_resolution_steps(camera)
-    (
-        resolution_index,
-        (marker_width, marker_height),
-        output_size,
-    ) = choose_startup_settings(resolutions)
-    width, height = resolutions[resolution_index]
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Live ArUco tracking and calibration")
+    argv_config.add_arguments(parser, marker_area=True, limit=True)
+    args = parser.parse_args(argv)
+    try:
+        config = argv_config.resolve(
+            sys.argv if argv is None else argv,
+            args,
+            require_marker_area=True,
+            require_limit=True,
+        )
+    except argv_config.ConfigError as exc:
+        parser.error(str(exc))
+
+    camera = config["camera"]
+    camera_id = config["camera_id"]
+    width, height = config["resolution"]
+    marker_width, marker_height = config["marker_width"], config["marker_height"]
     marker_area = (marker_width, marker_height)
+    output_size = marker_tracking.output_size_for_area(marker_width, marker_height)
+    working_area = config["area"]
+    resolutions = camera_select.choose_resolution_steps(camera)
+    try:
+        resolution_index = resolutions.index((width, height))
+    except ValueError:
+        resolution_index = 0
+    fps_levels = tuple(
+        sorted(set([config["fps"]] + list(FPS_LEVELS)), reverse=True)
+    )
+    fps_index = fps_levels.index(config["fps"])
+    requested_fps = config["fps"]
     print(
         f"Marker-area aspect ratio: {marker_width:g}x{marker_height:g}; "
         f"corrected area size: {output_size[0]}x{output_size[1]} pixels "
         "(longest edge 1000 pixels)"
     )
-    try:
-        working_area = limit_area.load()
-    except (OSError, ValueError) as exc:
-        print(f"Could not read saved limit area: {exc}; asking for a new one")
-        working_area = None
-    if working_area is None:
-        working_area = choose_limit_area(marker_width, marker_height)
-        try:
-            limit_area.save(working_area)
-            print(f"Saved machine limit area: {working_area.to_dict()}")
-        except OSError as exc:
-            print(f"Could not save machine limit area: {exc}")
     print(f"Machine limit area: {working_area.to_dict()}")
-    fps_index = 0
-    requested_fps = FPS_LEVELS[fps_index]
 
     detector = marker_tracking.ArucoMarkerDetector()
     tracker = make_tracker(output_size)
@@ -569,9 +436,9 @@ def main():
                 last_fps_evaluation = frame_time
 
                 if slow_windows >= 2:
-                    if fps_index + 1 < len(FPS_LEVELS):
+                    if fps_index + 1 < len(fps_levels):
                         fps_index += 1
-                        requested_fps = FPS_LEVELS[fps_index]
+                        requested_fps = fps_levels[fps_index]
                         print(
                             f"Stream is slow; keeping {width}x{height} resolution "
                             f"and reducing requested FPS to {requested_fps}"

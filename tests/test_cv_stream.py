@@ -21,10 +21,6 @@ class MarkerIdMergeTests(unittest.TestCase):
         self.assertEqual(merged.dtype, np.int32)
         np.testing.assert_array_equal(merged, [[3], [8], [13]])
 
-    def test_drawing_dimensions_are_required_and_positive(self):
-        with mock.patch("builtins.input", side_effect=["0", "600", "400"]):
-            self.assertEqual(cv_stream.choose_drawing_dimensions(), (600, 400))
-
     def test_full_frame_display_skips_calibration_warp(self):
         frame = np.zeros((2, 3, 3), dtype=np.uint8)
         result = SimpleNamespace(calibration=np.eye(3), output_size=(4, 2))
@@ -194,50 +190,3 @@ class LimitAreaDisplayTests(unittest.TestCase):
 
         self.assertEqual(top_left, (-999, -666))
         self.assertEqual(bottom_right, (1998, 1332))
-
-    def test_choose_limit_area_accepts_default_scales(self):
-        with mock.patch("builtins.input", return_value=""):
-            area = cv_stream.choose_limit_area(600, 400)
-
-        expected = limit_area.from_scales(600, 400, 2.0, 1.8)
-        self.assertEqual(area.to_dict(), expected.to_dict())
-
-    def test_choose_limit_area_uses_entered_scales(self):
-        with mock.patch("builtins.input", side_effect=["3", "2.5"]):
-            area = cv_stream.choose_limit_area(600, 400)
-
-        expected = limit_area.from_scales(600, 400, 3.0, 2.5)
-        self.assertEqual(area.bounds, expected.bounds)
-
-    def test_choose_limit_area_retries_only_the_warning_scale(self):
-        with mock.patch("builtins.input", side_effect=["1", "2", "0.9"]):
-            area = cv_stream.choose_limit_area(600, 400)
-
-        expected = limit_area.from_scales(600, 400, 1.0, 0.9)
-        self.assertEqual(area.bounds, expected.bounds)
-
-    def test_choose_limit_area_accepts_comma_decimals(self):
-        with mock.patch("builtins.input", side_effect=["1", "0,9"]):
-            area = cv_stream.choose_limit_area(600, 400)
-
-        expected = limit_area.from_scales(600, 400, 1.0, 0.9)
-        self.assertEqual(area.bounds, expected.bounds)
-
-    def test_choose_limit_area_allows_advanced_absolute_bounds(self):
-        answers = ["a", "-50", "-20", "700", "450", "10"]
-        with mock.patch("builtins.input", side_effect=answers):
-            area = cv_stream.choose_limit_area(600, 400)
-
-        self.assertEqual(area.bounds, (-50, -20, 700, 450))
-        self.assertEqual(area.margin_mm, 10)
-
-    def test_choose_limit_area_advanced_retries_invalid_bounds(self):
-        answers = ["a", "0", "0", "0", "0", "0", "-50", "-20", "700", "450", "10"]
-        with mock.patch("builtins.input", side_effect=answers):
-            area = cv_stream.choose_limit_area(600, 400)
-
-        self.assertEqual(area.bounds, (-50, -20, 700, 450))
-
-
-if __name__ == "__main__":
-    unittest.main()
