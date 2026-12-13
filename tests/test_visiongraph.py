@@ -28,26 +28,26 @@ def make_config():
     }
 
 
+class FakeSource:
+    def __init__(self, url):
+        self.url = url
+        self.frames = [np.zeros((48, 64, 3), dtype=np.uint8)]
+
+    def read(self):
+        return self.frames.pop() if self.frames else None
+
+    def close(self):
+        pass
+
+    def reopen(self, url=None):
+        pass
+
+
 class JsonSinkMainTests(unittest.TestCase):
-    def test_json_mode_runs_the_pipeline_and_writes_state(self):
+    def run_json(self, argv):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "vision_state.json"
-            frame = np.zeros((48, 64, 3), dtype=np.uint8)
-
-            class FakeSource:
-                def __init__(self, url):
-                    self.url = url
-                    self.frames = [frame]
-
-                def read(self):
-                    return self.frames.pop() if self.frames else None
-
-                def close(self):
-                    pass
-
-                def reopen(self, url=None):
-                    pass
-
+            argv = argv + ["--output", str(output)]
             with (
                 mock.patch.object(
                     visiongraph.argv_config, "resolve", return_value=make_config()
@@ -59,23 +59,52 @@ class JsonSinkMainTests(unittest.TestCase):
                 ),
                 mock.patch.object(visiongraph.sources, "MjpegSource", FakeSource),
             ):
-                visiongraph.main(
-                    [
-                        "--sink",
-                        "json",
-                        "--output",
-                        str(output),
-                        "--marker-width",
-                        "600",
-                        "--marker-height",
-                        "400",
-                    ]
-                )
+                visiongraph.main(argv)
+            return json.loads(output.read_text(encoding="utf-8"))
 
-            data = json.loads(output.read_text(encoding="utf-8"))
-            self.assertIn("pose", data)
-            self.assertIn("detected_ids", data["pose"])
-            self.assertFalse(data["pose"]["valid"])
+    def test_json_mode_runs_the_pipeline_and_writes_state(self):
+        data = self.run_json(
+            [
+                "--sink",
+                "json",
+                "--marker-width",
+                "600",
+                "--marker-height",
+                "400",
+            ]
+        )
+
+        self.assertIn("pose", data)
+        self.assertIn("detected_ids", data["pose"])
+        self.assertFalse(data["pose"]["valid"])
+
+    def test_main_without_argv_uses_sys_argv_after_program_name(self):
+        sys_argv = [
+            "visiongraph.py",
+            "--sink",
+            "json",
+            "--marker-width",
+            "600",
+            "--marker-height",
+            "400",
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "vision_state.json"
+            argv = sys_argv + ["--output", str(output)]
+            with (
+                mock.patch.object(visiongraph.sys, "argv", argv),
+                mock.patch.object(
+                    visiongraph.argv_config, "resolve", return_value=make_config()
+                ),
+                mock.patch.object(
+                    visiongraph.camera_select,
+                    "stream_url",
+                    return_value="http://hub/stream/2",
+                ),
+                mock.patch.object(visiongraph.sources, "MjpegSource", FakeSource),
+            ):
+                visiongraph.main()
+            self.assertTrue(output.exists())
 
     def test_json_sink_requires_an_output_path(self):
         with self.assertRaises(SystemExit):

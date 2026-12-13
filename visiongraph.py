@@ -86,7 +86,7 @@ def _make_debug(args):
 
 
 def main(argv=None):
-    argv = sys.argv if argv is None else argv
+    argv = sys.argv[1:] if argv is None else list(argv)
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.sink == "json" and not args.output:
