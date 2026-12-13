@@ -1,14 +1,15 @@
 # VisionGraph
 A low-cost camera-feedback polargraph controlled by a phone and ESP32.
 
-## Branches
+## Layout
 
-- `main` — PC development branch. Holds `cv_stream.py`, calibration matching,
-  the marker/limit area separation, `limit_area.py`, and the PC test suite.
-  CommandHub discovery here uses zeroconf.
-- `termux` — phone-runtime branch built on the PC code. Adds `termux_web.py`,
-  the `termux/` service scripts, a fixed local CommandHub URL, and phone-side
-  pose/calibration fields. Shared files mirror `main`.
+One codebase runs on both the PC and the phone. `visiongraph.py` is the single
+entrypoint: `--sink render` opens the PC window, `--sink json` writes the pose
+state file read by the phone viewer. The pipeline, camera source, overlay, and
+state schema (`pipeline.py`, `sources.py`, `overlay.py`, `snapshot.py`) are
+shared. Platform extras live in `window_sink.py` (PC) and `termux_web.py`,
+`web/`, and `termux/` (phone). Discovery uses mDNS when `zeroconf` is installed
+and otherwise falls back to `--hub-url` (PC) or `127.0.0.1` (phone).
 
 ## Concept
 
@@ -33,21 +34,29 @@ Phone running CommandHub
 
 ## Run
 
-Install dependencies with `python -m pip install -r requirements.txt`, then run
-`python cv_stream.py`. The client uses the last saved CommandHub URL when
-available; otherwise it discovers a local CommandHub service. It selects the
-best reported camera by default, prompting you to choose a camera and then a
-starting resolution. Press Enter at either prompt to accept the recommended
-camera or largest resolution. After the camera and resolution are chosen, the
-client automatically loads a saved calibration that matches that camera ID and
-resolution; if none matches, it asks for the marker-area dimensions and starts
-a fresh calibration. Press `f` to toggle fullscreen, `c` to confirm a ready
-calibration and lock it, `s` to save the calibration under a name, `l` to pick a
-saved calibration from the catalog, `r` to clear the lock and marker history and
-recalibrate, `v` to toggle between the full camera frame and the calibrated
-area, or `q` to quit. The calibrated area is shown by default.
-If the camera stream is temporarily unavailable, the client keeps retrying
-every three seconds and reconnects if the stream drops.
+Install dependencies with `python -m pip install -r requirements.txt`. Camera,
+resolution, and FPS come from command-line arguments; discovery uses mDNS unless
+`--hub-url` pins the CommandHub.
+
+PC window:
+
+```
+python visiongraph.py --sink render --source mjpeg --policy adaptive \
+  --hub-url http://192.168.1.67:8080 --camera-id 2 --res 640x480 --fps 2 \
+  --marker-width 600 --marker-height 400 --limit-scale 2 --warning-scale 1.8
+```
+
+Press `f` to toggle fullscreen, `c` to confirm a ready calibration and lock it,
+`r` to clear the lock and marker history and recalibrate, `v` to toggle between
+the full camera frame and the calibrated area, or `q` to quit. The calibrated
+area is shown by default. If the stream drops, the source reconnects every three
+seconds. On the phone the same pipeline runs headless as
+`python visiongraph.py --sink json --output <state.json>` and is spawned by
+`termux_web.py`; see `termux/README.md`.
+
+`--debug-frames PATH` additionally publishes an annotated JPEG (`--debug-width`
+to downscale, default 640) that the phone viewer serves at `/debug/snapshot.jpg`.
+It is off by default.
 
 At startup, enter the marker-area width and height (unless a saved calibration
 supplies them). The marker area is the region bounded by the four corner

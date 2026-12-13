@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VisionGraph</title>
+<link rel="stylesheet" href="static/styles.css">
+</head>
+<body>
+<main>
+<h1>VisionGraph</h1>
+<p id="error" class="error" hidden></p>
+<section class="card">
+<h2>Vision</h2>
+<p><span id="state">stopped</span> <span class="dot">·</span> <span id="freshness">no updates</span></p>
+<p id="config" class="small">camera and resolution come from command-line arguments</p>
+<div class="actions">
+<button id="start" type="button">Start</button>
+<button id="stop" type="button">Stop</button>
+</div>
+</section>
+<section class="card">
+<h2>Calibration</h2>
+<p id="calibration">unknown</p>
+<p id="markers" class="small">no markers</p>
+</section>
+<section class="card">
+<h2>Position</h2>
+<div class="readings">
+<div><span>X (mm)</span><strong id="x">—</strong></div>
+<div><span>Y (mm)</span><strong id="y">—</strong></div>
+<div><span>Angle (°)</span><strong id="angle">—</strong></div>
+<div><span>Reliability</span><strong id="reliability">—</strong></div>
+</div>
+<p id="reason" class="small">not started</p>
+</section>
+<p id="message" class="message"></p>
+</main>
+<script src="static/app.js"></script>
+</body>
+</html>

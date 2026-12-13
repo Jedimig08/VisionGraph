@@ -54,6 +54,17 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(discovery.app_url(), "http://192.168.1.20:8080")
         zeroconf.close.assert_called_once_with()
 
+    def test_discover_without_zeroconf_keeps_a_static_url(self):
+        discovery.use_static_url("http://127.0.0.1:8080")
+        try:
+            with mock.patch.object(discovery, "ZEROCONF_AVAILABLE", False):
+                discovery.discover()
+            self.assertEqual(discovery.app_url(), "http://127.0.0.1:8080")
+        finally:
+            discovery._static_url = None
+            discovery.hub_url = "no url"
+
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 import cv_stream
+import overlay
 import limit_area
 import marker_tracking
 
@@ -25,7 +26,7 @@ class MarkerIdMergeTests(unittest.TestCase):
         frame = np.zeros((2, 3, 3), dtype=np.uint8)
         result = SimpleNamespace(calibration=np.eye(3), output_size=(4, 2))
         with (
-            mock.patch.object(cv_stream, "draw_tracking_status"),
+            mock.patch.object(overlay, "draw_tracking_status"),
             mock.patch.object(cv_stream.cv2, "warpPerspective") as warp,
         ):
             display_frame = cv_stream.prepare_display_frame(
@@ -43,7 +44,7 @@ class MarkerIdMergeTests(unittest.TestCase):
         result = SimpleNamespace(calibration=np.eye(3), output_size=(4, 2))
         corrected = np.zeros((2, 4, 3), dtype=np.uint8)
         with (
-            mock.patch.object(cv_stream, "draw_tracking_status"),
+            mock.patch.object(overlay, "draw_tracking_status"),
             mock.patch.object(
                 cv_stream.cv2,
                 "warpPerspective",
@@ -69,7 +70,7 @@ class MarkerIdMergeTests(unittest.TestCase):
                 "warpPerspective",
                 return_value=corrected,
             ) as warp,
-            mock.patch.object(cv_stream, "draw_tracking_status") as draw,
+            mock.patch.object(overlay, "draw_tracking_status") as draw,
         ):
             display_frame = cv_stream.prepare_display_frame(
                 frame,
@@ -94,7 +95,7 @@ class MarkerIdMergeTests(unittest.TestCase):
             calibration=homography,
             output_size=(12, 12),
         )
-        with mock.patch.object(cv_stream, "draw_tracking_status"):
+        with mock.patch.object(overlay, "draw_tracking_status"):
             corrected = cv_stream.prepare_display_frame(
                 frame,
                 result,
@@ -147,8 +148,8 @@ class MarkerIdMergeTests(unittest.TestCase):
         result = SimpleNamespace(calibration=None, output_size=(4, 2))
         pose = SimpleNamespace(valid=False, reason="marker not detected live")
         with (
-            mock.patch.object(cv_stream, "draw_tracking_status"),
-            mock.patch.object(cv_stream, "draw_pose_status") as draw_pose,
+            mock.patch.object(overlay, "draw_tracking_status"),
+            mock.patch.object(overlay, "draw_pose_status") as draw_pose,
         ):
             display_frame = cv_stream.prepare_display_frame(
                 frame,
