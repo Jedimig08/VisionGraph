@@ -469,13 +469,13 @@ class MarkerTracker:
             self.tracks[marker_id] = None
         return True
 
-    def _auto_confirm_if_ready(self, live, now):
+    def _auto_confirm_if_ready(self, now):
+        # Corner markers only need to establish the homography.  Once it exists,
+        # latch it after the settle delay even if a corner is momentarily missing;
+        # afterwards only the carriage is tracked and corners may fluctuate freely.
         if not self.auto_confirm:
             return
         if self.calibration is None or self.calibration_confirmed:
-            self._pending_since = None
-            return
-        if any(marker_id not in live for marker_id in self.corner_ids):
             self._pending_since = None
             return
         if self._pending_since is None:
@@ -639,6 +639,7 @@ class MarkerTracker:
     def _invalidate_if_moved(self, live, live_corners, frame_shape):
         diagonal = math.hypot(frame_shape[1], frame_shape[0])
         movement_threshold = max(12.0, diagonal * 0.02)
+        moved_corners = 0
         for marker_id in self.calibration_ids:
             center = live.get(marker_id)
             if center is None:
@@ -650,31 +651,38 @@ class MarkerTracker:
                 self.movement_samples[marker_id].append(
                     distance > movement_threshold
                 )
-            if sum(self.movement_samples[marker_id]) >= self.minimum_observations:
-                self.calibration = None
-                self.calibration_sources = None
-                self.calibration_output_size = self.output_size
-                self.calibration_confirmed = False
-                self.locked_calibration = None
-                self.locked_sources = None
-                self.locked_output_size = self.output_size
-                for corner_id in self.corner_ids:
-                    self.memory.pop(corner_id, None)
-                    self.tracks[corner_id] = None
-                for samples in self.observations.values():
-                    samples.clear()
-                for samples in self.corner_observations.values():
-                    samples.clear()
-                for samples in self.movement_samples.values():
-                    samples.clear()
-                for observed_id, position in live.items():
-                    if observed_id in self.observations:
-                        self.observations[observed_id].append(position.copy())
-                        self.corner_observations[observed_id].append(
-                            live_corners[observed_id].copy()
-                        )
-                return True
-        return False
+            if (
+                sum(self.movement_samples[marker_id])
+                >= self.minimum_observations
+            ):
+                moved_corners += 1
+        # A single corner may flicker or produce a stray detection; only a board
+        # that actually moved displaces most of the calibration corners together.
+        if moved_corners < max(2, len(self.corner_ids) - 1):
+            return False
+        self.calibration = None
+        self.calibration_sources = None
+        self.calibration_output_size = self.output_size
+        self.calibration_confirmed = False
+        self.locked_calibration = None
+        self.locked_sources = None
+        self.locked_output_size = self.output_size
+        for corner_id in self.corner_ids:
+            self.memory.pop(corner_id, None)
+            self.tracks[corner_id] = None
+        for samples in self.observations.values():
+            samples.clear()
+        for samples in self.corner_observations.values():
+            samples.clear()
+        for samples in self.movement_samples.values():
+            samples.clear()
+        for observed_id, position in live.items():
+            if observed_id in self.observations:
+                self.observations[observed_id].append(position.copy())
+                self.corner_observations[observed_id].append(
+                    live_corners[observed_id].copy()
+                )
+        return True
 
     def _update_tracks(self, live, live_corners, frame_shape, now, tracked_ids=None):
         """Associate fresh detections by ID and coast tracks through misses.
@@ -796,7 +804,7 @@ class MarkerTracker:
             self._make_calibration(frame_shape)
         if moved:
             self._pending_since = None
-        self._auto_confirm_if_ready(live, now)
+        self._auto_confirm_if_ready(now)
 
         missing = tuple(
             marker_id for marker_id in self.tracked_ids if marker_id not in live

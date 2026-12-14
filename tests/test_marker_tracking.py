@@ -48,6 +48,9 @@ class MarkerTrackerTests(unittest.TestCase):
         corners = [self.marker_corners(centers[marker_id]) for marker_id in marker_ids]
         return corners, ids
 
+    def shifted_centers(self, dx=200, dy=200):
+        return {mid: (x + dx, y + dy) for mid, (x, y) in self.centers.items()}
+
     def test_calibrates_from_consistent_observations_across_frames(self):
         output_size = marker_tracking.output_size_for_area(600, 400)
         tracker = marker_tracking.MarkerTracker(output_size=output_size)
@@ -241,12 +244,11 @@ class MarkerTrackerTests(unittest.TestCase):
         self.assertEqual(set(after.calibration_observations), {4})
         self.assertEqual(after.missing, ())
 
-    def test_corner_movement_unlocks_and_requires_a_new_confirmation(self):
+    def test_board_movement_unlocks_and_requires_a_new_confirmation(self):
         tracker, _result = self.make_calibrated_tracker()
         self.assertTrue(tracker.confirm_calibration())
 
-        moved = dict(self.centers)
-        moved[0] = (250, 250)
+        moved = self.shifted_centers()
         for frame_index in range(3, 9):
             corners, ids = self.frame_detections(
                 marker_tracking.EXPECTED_MARKER_IDS,
@@ -266,7 +268,7 @@ class MarkerTrackerTests(unittest.TestCase):
         self.assertEqual(set(result.tracked_ids), set(marker_tracking.EXPECTED_MARKER_IDS))
         self.assertTrue(tracker.confirm_calibration())
 
-    def test_calibration_is_invalidated_after_consistent_marker_movement(self):
+    def test_calibration_is_invalidated_when_the_board_moves(self):
         tracker = marker_tracking.MarkerTracker(
             output_size=marker_tracking.output_size_for_area(2, 1)
         )
@@ -281,8 +283,7 @@ class MarkerTrackerTests(unittest.TestCase):
             )
         self.assertTrue(result.calibrated)
 
-        moved_centers = dict(self.centers)
-        moved_centers[0] = (250, 250)
+        moved_centers = self.shifted_centers()
         for frame_index in range(3, 6):
             corners, ids = self.frame_detections(
                 marker_tracking.EXPECTED_MARKER_IDS,
@@ -297,6 +298,38 @@ class MarkerTrackerTests(unittest.TestCase):
             )
 
         self.assertFalse(result.calibrated)
+
+    def test_single_stray_corner_detection_does_not_invalidate(self):
+        tracker = marker_tracking.MarkerTracker(
+            output_size=marker_tracking.output_size_for_area(2, 1)
+        )
+        for frame_index in range(3):
+            corners, ids = self.frame_detections(marker_tracking.EXPECTED_MARKER_IDS)
+            result = tracker.update(
+                corners,
+                ids,
+                0,
+                self.frame_shape,
+                now=frame_index / 10,
+            )
+        self.assertTrue(result.calibrated)
+
+        stray_centers = dict(self.centers)
+        stray_centers[0] = (250, 250)
+        for frame_index in range(3, 9):
+            corners, ids = self.frame_detections(
+                marker_tracking.EXPECTED_MARKER_IDS,
+                stray_centers,
+            )
+            result = tracker.update(
+                corners,
+                ids,
+                0,
+                self.frame_shape,
+                now=frame_index / 10,
+            )
+
+        self.assertTrue(result.calibrated)
 
     def test_id_four_is_not_used_to_calibrate_or_invalidate(self):
         tracker = marker_tracking.MarkerTracker(
@@ -419,13 +452,12 @@ class CalibrationPersistenceTests(MarkerTrackerTests):
         self.assertEqual(after.output_size, result.output_size)
         self.assertEqual(after.tracked_ids, (4,))
 
-    def test_imported_calibration_still_invalidates_when_a_corner_moves(self):
+    def test_imported_calibration_still_invalidates_when_the_board_moves(self):
         restored = marker_tracking.MarkerTracker(output_size=(1000, 667))
         _tracker, _result, payload = self.saved_payload()
         restored.import_calibration(payload)
 
-        moved = dict(self.centers)
-        moved[0] = (250, 250)
+        moved = self.shifted_centers()
         after = None
         for frame_index in range(3):
             corners, ids = self.frame_detections(
@@ -500,22 +532,21 @@ class AutoConfirmTests(MarkerTrackerTests):
         self.assertTrue(result.calibration_confirmed)
         self.assertEqual(set(result.tracked_ids), {tracker.carriage_id})
 
-    def test_missing_corner_resets_the_confirmation_timer(self):
+    def test_missing_corner_does_not_block_confirmation(self):
         tracker, _result = self.pending_tracker()
         result = self.update_at(tracker, 2.1, marker_ids=(1, 2, 3, 4))
         self.assertTrue(result.calibration_pending)
-        result = self.update_at(tracker, 2.5)
-        self.assertTrue(result.calibration_pending)
-        result = self.update_at(tracker, 4.5)
+        result = self.update_at(tracker, 2.5, marker_ids=(1, 2, 3, 4))
+        self.assertFalse(result.calibration_pending)
         self.assertTrue(result.calibration_confirmed)
+        self.assertEqual(set(result.tracked_ids), {tracker.carriage_id})
 
     def test_invalidation_reconfirms_only_after_a_new_stable_window(self):
         tracker, _result = self.pending_tracker()
         self.update_at(tracker, 2.2)
         self.assertTrue(tracker.calibration_confirmed)
 
-        moved = dict(self.centers)
-        moved[0] = (250, 250)
+        moved = self.shifted_centers()
         for now in (2.3, 2.4, 2.5, 2.6, 2.7):
             result = self.update_at(tracker, now, centers=moved)
         self.assertFalse(result.calibration_confirmed)
