@@ -44,6 +44,25 @@ class MjpegSourceTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertTrue(any("reconnect" in message.lower() for message in errors))
 
+    def test_skips_undecodable_frame_instead_of_ending_the_stream(self):
+        errors = []
+
+        def fake_frames(url, timeout=20.0):
+            yield b"not a jpeg"
+            yield make_jpeg(90)
+
+        with mock.patch.object(sources, "jpeg_frames", side_effect=fake_frames):
+            source = sources.MjpegSource(
+                "http://camera/stream",
+                retry_seconds=0,
+                on_error=errors.append,
+            )
+            frame = source.read()
+            source.close()
+
+        self.assertEqual(frame.shape, (4, 4, 3))
+        self.assertTrue(any("undecodable" in message.lower() for message in errors))
+
     def test_reopen_switches_url_and_clears_closed_state(self):
         seen = []
 

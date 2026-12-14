@@ -87,11 +87,10 @@ python3 termux_web.py --width 600 --height 400 --fps 5
 `--fps` is the capture and page refresh rate. Lower it (even below 1) for a lighter
 setup. The server binds `127.0.0.1:5000`; override with `--host` and `--port`. The page
 shows a low-FPS snapshot image, plain-text pose and status blocks, and buttons for
-confirming/locking calibration, clearing/recalibrating, saving and loading named
-calibrations, and switching between raw and calibrated views. Calibrations use the same
-`~/.config/visiongraph/calibrations.json` catalog as the PC client.
+starting and stopping processing. Calibration is fresh per run and confirms itself;
+there is no saved-calibration catalog.
 
-The **Setup** panel accepts the same choices as `cv_stream.py`: drawing-area width and
+The **Setup** panel accepts the same choices as `visiongraph.py`: drawing-area width and
 height in mm, a camera, a resolution, and FPS. **Apply & Restart** saves them to the
 service config and restarts the viewer; **Restart** restarts with the saved settings.
 `--camera-id` and `--res WxH` are available when launching by hand.

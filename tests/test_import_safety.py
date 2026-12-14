@@ -3,9 +3,8 @@ import threading
 import unittest
 from unittest import mock
 
-import camera_select
-import cv_stream
 import discovery
+import window_sink
 
 
 class ImportSafetyTests(unittest.TestCase):
@@ -20,12 +19,11 @@ class ImportSafetyTests(unittest.TestCase):
         ):
             importlib.reload(discovery)
 
-    def test_stream_import_does_not_select_camera_or_open_window(self):
-        with (
-            mock.patch.object(camera_select, "select_camera", side_effect=AssertionError),
-            mock.patch.object(cv_stream.cv2, "namedWindow", side_effect=AssertionError),
+    def test_sink_import_does_not_open_a_window(self):
+        with mock.patch.object(
+            window_sink.cv2, "namedWindow", side_effect=AssertionError
         ):
-            importlib.reload(cv_stream)
+            importlib.reload(window_sink)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 """Minimal text-only viewer for the VisionGraph phone runtime."""
 
 import argparse
+import atexit
 import os
 import signal
 import subprocess
@@ -9,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from flask import Flask, jsonify, request, send_file, send_from_directory
+from flask import Flask, jsonify, send_file, send_from_directory
 
 import argv_config
 import camera_select
@@ -46,6 +47,7 @@ class VisionProcessor:
         self.debug_frames = Path(debug_frames) if debug_frames else None
         self.debug_width = int(debug_width) if debug_width else None
         self.reader = state_store.StateReader(self.state_path)
+        self.process = None
         self.pid = None
         self.cameras = []
         self.error = None
@@ -75,16 +77,13 @@ class VisionProcessor:
         return {"refreshed": True, "message": f"found {len(cameras)} cameras"}
 
     def _alive(self):
-        if self.pid is None:
+        if self.process is None:
             return False
-        try:
-            os.kill(self.pid, 0)
+        if self.process.poll() is None:
             return True
-        except ProcessLookupError:
-            self.pid = None
-            return False
-        except PermissionError:
-            return True
+        self.process = None
+        self.pid = None
+        return False
 
     def state_json(self):
         pose = empty_pose()
@@ -108,7 +107,7 @@ class VisionProcessor:
             "updated_at": updated_at,
         }
 
-    def request_start(self, payload=None):
+    def request_start(self):
         if self._alive():
             return {"started": False, "message": "vision worker is already running"}
         if not self.camera_id or not self.resolution:
@@ -149,13 +148,13 @@ class VisionProcessor:
             command += ["--debug-frames", str(self.debug_frames)]
             if self.debug_width:
                 command += ["--debug-width", str(self.debug_width)]
-        process = subprocess.Popen(
+        self.process = subprocess.Popen(
             command,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-        self.pid = process.pid
+        self.pid = self.process.pid
         self.camera_id = camera_id
         self.resolution = chosen
         self.fps = fps
@@ -166,23 +165,24 @@ class VisionProcessor:
         }
 
     def stop(self):
-        pid = self.pid
+        process = self.process
+        self.process = None
         self.pid = None
-        if pid is not None:
+        if process is not None:
             try:
-                os.killpg(pid, signal.SIGTERM)
+                os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-            for _ in range(20):
+            try:
+                process.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
                 try:
-                    os.kill(pid, 0)
+                    os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
-                    break
-                time.sleep(0.1)
-            else:
+                    pass
                 try:
-                    os.killpg(pid, signal.SIGKILL)
-                except ProcessLookupError:
+                    process.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
                     pass
         try:
             state_store.write_state(
@@ -231,7 +231,7 @@ def create_app(processor):
 
     @app.post("/api/start")
     def start():
-        result = processor.request_start(request.get_json(silent=True) or {})
+        result = processor.request_start()
         return jsonify(result), 200 if result["started"] else 400
 
     @app.post("/api/stop")
@@ -251,12 +251,12 @@ def main(argv=None):
     parser.add_argument("--debug-width", type=int, default=640)
     argv_config.add_arguments(parser)
     args = parser.parse_args(argv)
+    discovery.use_static_url(HUB_URL)
     try:
-        config = argv_config.resolve(sys.argv if argv is None else argv, args)
+        config = argv_config.resolve(sys.argv[1:] if argv is None else argv, args)
     except argv_config.ConfigError as exc:
         parser.error(str(exc))
 
-    discovery.use_static_url(HUB_URL)
     processor = VisionProcessor(
         args.width,
         args.height,
@@ -267,6 +267,14 @@ def main(argv=None):
         debug_width=args.debug_width,
     )
     processor.cameras = config["cameras"]
+
+    def shutdown(_signum, _frame):
+        processor.stop()
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, shutdown)
+    signal.signal(signal.SIGINT, shutdown)
+    atexit.register(processor.stop)
     create_app(processor).run(host=args.host, port=args.port, threaded=True)
 
 

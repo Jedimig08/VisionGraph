@@ -420,9 +420,17 @@ class MarkerTrackerTests(unittest.TestCase):
 class CalibrationPersistenceTests(MarkerTrackerTests):
     def saved_payload(self):
         tracker, result = self.make_calibrated_tracker()
-        payload = tracker.export_calibration()
-        payload["drawing_area"] = [600.0, 400.0]
-        payload["resolution"] = [2000, 1000]
+        payload = {
+            "version": marker_tracking.CALIBRATION_VERSION,
+            "homography": tracker.calibration.tolist(),
+            "sources": {
+                str(marker_id): position.tolist()
+                for marker_id, position in tracker.calibration_sources.items()
+            },
+            "output_size": list(tracker.calibration_output_size),
+            "drawing_area": [600.0, 400.0],
+            "resolution": [2000, 1000],
+        }
         return tracker, result, payload
 
     def test_normalize_prefers_marker_area_over_legacy_drawing_area(self):
@@ -433,10 +441,6 @@ class CalibrationPersistenceTests(MarkerTrackerTests):
 
         self.assertEqual(normalized["marker_area"], (800.0, 500.0))
         self.assertEqual(normalized["drawing_area"], (800.0, 500.0))
-
-    def test_export_returns_nothing_without_a_calibration(self):
-        tracker = marker_tracking.MarkerTracker(output_size=(1000, 667))
-        self.assertIsNone(tracker.export_calibration())
 
     def test_import_restores_a_locked_calibration_without_observations(self):
         _tracker, result, payload = self.saved_payload()

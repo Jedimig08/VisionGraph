@@ -118,5 +118,17 @@ class SinkArgumentTests(unittest.TestCase):
         self.assertEqual(visiongraph._requested_sink([]), "render")
 
 
+class AdaptiveFpsTests(unittest.TestCase):
+    def test_ladder_steps_below_the_requested_rate(self):
+        levels = visiongraph._fps_levels(5)
+
+        self.assertEqual(levels[0], 5.0)
+        self.assertLess(min(levels), 5.0)
+        self.assertEqual(list(levels), sorted(levels, reverse=True))
+
+    def test_lowest_rung_is_not_repeated(self):
+        self.assertEqual(visiongraph._fps_levels(1), (1.0,))
+
+
 if __name__ == "__main__":
     unittest.main()

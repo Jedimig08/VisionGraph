@@ -58,8 +58,8 @@ seconds. On the phone the same pipeline runs headless as
 to downscale, default 640) that the phone viewer serves at `/debug/snapshot.jpg`.
 It is off by default.
 
-At startup, enter the marker-area width and height (unless a saved calibration
-supplies them). The marker area is the region bounded by the four corner
+At startup, supply the marker-area width and height with `--marker-width` and
+`--marker-height`. The marker area is the region bounded by the four corner
 markers; it belongs to calibration and sets the millimetre scale of pose
 estimates. The corrected image preserves its aspect ratio with its longest edge
 scaled to 1000 pixels, and the outward-facing corners of the corner markers
@@ -131,29 +131,11 @@ movement. If a corner marker moves consistently, the lock is cleared, a new
 provisional calibration is computed, and `c` must be pressed again. `r` clears
 the lock and recollects calibration observations at any time.
 
-## Saving and Loading Calibration
-
-Calibrations are stored in a named catalog at
-`~/.config/visiongraph/calibrations.json`, so you can keep several setups and
-switch between them. Press `s` once calibration is ready and enter a name; the
-default is `cam-<camera_id>-<WxH>`, and pressing `s` again with that name updates
-it. A saved calibration records the homography, the calibrated cutout size, the
-marker area, the camera ID, and the camera resolution. The machine limit area is
-not part of the calibration. At startup the client finds a saved calibration
-with the same camera ID and resolution and loads it without prompting; when
-several match, the last used one wins. If nothing matches, the marker-area
-dimensions are requested and a new calibration is started. Loading restores
-everything as a locked calibration, so the homography and cutout are not
-recalculated. Press `l` during a run to manually pick another saved calibration
-after pressing `r`; press `0` to cancel. A saved calibration is tied to its
-camera ID, resolution, and corner-marker positions; if those change, the lock
-is cleared and calibration starts again.
-
-The app defaults to the largest camera resolution, tries higher resolutions if
-calibration remains incomplete, and never lowers resolution automatically.
-Requested FPS is reduced only when the stream is persistently running slowly.
-The camera backend's autofocus and exposure controls are requested when
-available; the app reports when the stream backend cannot lock them.
+The app tries higher resolutions if calibration remains incomplete and never
+lowers resolution automatically. Requested FPS is reduced only when the stream
+is persistently running slowly. Camera controls such as autofocus, exposure,
+and buffer size belong to CommandHub: this client only reads its MJPEG stream,
+so it cannot lock them.
 
 Run tests with `python -m unittest discover -s tests`.
 

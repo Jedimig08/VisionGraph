@@ -434,9 +434,6 @@ class MarkerTracker:
         self.calibration_sources = None
         self.calibration_output_size = output_size
         self.calibration_confirmed = False
-        self.locked_calibration = None
-        self.locked_sources = None
-        self.locked_output_size = output_size
         self.auto_confirm = bool(auto_confirm)
         self.auto_confirm_seconds = float(auto_confirm_seconds)
         self._pending_since = None
@@ -458,12 +455,6 @@ class MarkerTracker:
         if self.calibration is None or self.calibration_sources is None:
             return False
         self.calibration_confirmed = True
-        self.locked_calibration = self.calibration.copy()
-        self.locked_sources = {
-            marker_id: position.copy()
-            for marker_id, position in self.calibration_sources.items()
-        }
-        self.locked_output_size = self.calibration_output_size
         for marker_id in self.corner_ids:
             self.memory.pop(marker_id, None)
             self.tracks[marker_id] = None
@@ -492,20 +483,6 @@ class MarkerTracker:
             self._last_confirm_at = now
             self._pending_since = None
 
-    def export_calibration(self):
-        """Return the current homography and cutout as a serializable payload."""
-        if self.calibration is None or self.calibration_sources is None:
-            return None
-        return {
-            "version": CALIBRATION_VERSION,
-            "homography": np.asarray(self.calibration, dtype=np.float64).tolist(),
-            "sources": {
-                str(marker_id): np.asarray(position, dtype=np.float64).tolist()
-                for marker_id, position in self.calibration_sources.items()
-            },
-            "output_size": [int(value) for value in self.calibration_output_size],
-        }
-
     def import_calibration(self, payload):
         """Restore a saved calibration as a locked homography and cutout."""
         normalized = normalize_calibration(payload)
@@ -517,12 +494,6 @@ class MarkerTracker:
         self.calibration_output_size = normalized["output_size"]
         self.output_size = normalized["output_size"]
         self.calibration_confirmed = True
-        self.locked_calibration = self.calibration.copy()
-        self.locked_sources = {
-            marker_id: position.copy()
-            for marker_id, position in self.calibration_sources.items()
-        }
-        self.locked_output_size = self.calibration_output_size
         for marker_id in self.corner_ids:
             self.memory.pop(marker_id, None)
             self.tracks[marker_id] = None
@@ -531,6 +502,8 @@ class MarkerTracker:
         for samples in self.corner_observations.values():
             samples.clear()
         for samples in self.movement_samples.values():
+            samples.clear()
+        for samples in self.reliability_samples.values():
             samples.clear()
         return True
 
@@ -664,9 +637,6 @@ class MarkerTracker:
         self.calibration_sources = None
         self.calibration_output_size = self.output_size
         self.calibration_confirmed = False
-        self.locked_calibration = None
-        self.locked_sources = None
-        self.locked_output_size = self.output_size
         for corner_id in self.corner_ids:
             self.memory.pop(corner_id, None)
             self.tracks[corner_id] = None

@@ -32,27 +32,6 @@ class SetupConfigTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             setup_config.select_camera(cameras, "9")
 
-    def test_select_resolution_uses_supported_override(self):
-        camera = {
-            "supportedResolutions": [
-                {"width": 640, "height": 480},
-                {"width": 1280, "height": 720},
-            ]
-        }
-        self.assertEqual(
-            setup_config.select_resolution(camera, (1280, 720)), (1280, 720)
-        )
-        with mock.patch.object(
-            camera_select, "choose_resolution", return_value=(640, 480)
-        ) as choose:
-            self.assertEqual(
-                setup_config.select_resolution(camera, (999, 999)), (640, 480)
-            )
-            choose.assert_called_once_with(camera, 999, 999)
-
-    def test_output_size_uses_marker_tracking(self):
-        self.assertEqual(setup_config.output_size_for_area(600, 400), (1000, 667))
-
 
 if __name__ == "__main__":
     unittest.main()

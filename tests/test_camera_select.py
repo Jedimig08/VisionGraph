@@ -96,28 +96,6 @@ class CameraSelectTests(unittest.TestCase):
 
         self.assertEqual(camera_select.select_camera(cameras)["id"], "rear")
 
-    def test_choose_starting_camera_defaults_to_recommended_camera(self):
-        cameras = [
-            {"id": "front", "facing": "Front", "type": "Wide"},
-            {"id": "rear", "facing": "Back", "type": "Wide"},
-        ]
-
-        with mock.patch("builtins.input", return_value=""):
-            selected = camera_select.choose_starting_camera(cameras)
-
-        self.assertEqual(selected["id"], "rear")
-
-    def test_choose_starting_camera_returns_user_selection(self):
-        cameras = [
-            {"id": "front", "facing": "Front", "type": "Wide"},
-            {"id": "rear", "facing": "Back", "type": "Wide"},
-        ]
-
-        with mock.patch("builtins.input", return_value="1"):
-            selected = camera_select.choose_starting_camera(cameras)
-
-        self.assertEqual(selected["id"], "front")
-
     def test_resolution_steps_are_unique_and_largest_first(self):
         camera = {
             "supportedResolutions": [

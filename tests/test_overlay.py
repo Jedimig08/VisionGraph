@@ -5,10 +5,10 @@ from unittest import mock
 import cv2
 import numpy as np
 
-import cv_stream
-import overlay
 import limit_area
 import marker_tracking
+import overlay
+import pipeline
 
 
 class MarkerIdMergeTests(unittest.TestCase):
@@ -16,7 +16,7 @@ class MarkerIdMergeTests(unittest.TestCase):
         base_ids = np.array([[3], [8]], dtype=np.int32)
         additional_ids = np.array([13], dtype=np.int64)
 
-        merged = cv_stream.merge_marker_ids(base_ids, additional_ids)
+        merged = marker_tracking.merge_marker_ids(base_ids, additional_ids)
 
         self.assertEqual(merged.shape, (3, 1))
         self.assertEqual(merged.dtype, np.int32)
@@ -27,9 +27,9 @@ class MarkerIdMergeTests(unittest.TestCase):
         result = SimpleNamespace(calibration=np.eye(3), output_size=(4, 2))
         with (
             mock.patch.object(overlay, "draw_tracking_status"),
-            mock.patch.object(cv_stream.cv2, "warpPerspective") as warp,
+            mock.patch.object(cv2, "warpPerspective") as warp,
         ):
-            display_frame = cv_stream.prepare_display_frame(
+            display_frame = overlay.prepare_display_frame(
                 frame,
                 result,
                 show_full_frame=True,
@@ -46,12 +46,12 @@ class MarkerIdMergeTests(unittest.TestCase):
         with (
             mock.patch.object(overlay, "draw_tracking_status"),
             mock.patch.object(
-                cv_stream.cv2,
+                cv2,
                 "warpPerspective",
                 return_value=corrected,
             ) as warp,
         ):
-            display_frame = cv_stream.prepare_display_frame(
+            display_frame = overlay.prepare_display_frame(
                 frame,
                 result,
                 show_full_frame=False,
@@ -66,13 +66,13 @@ class MarkerIdMergeTests(unittest.TestCase):
         corrected = np.zeros((6, 8, 3), dtype=np.uint8)
         with (
             mock.patch.object(
-                cv_stream.cv2,
+                cv2,
                 "warpPerspective",
                 return_value=corrected,
             ) as warp,
             mock.patch.object(overlay, "draw_tracking_status") as draw,
         ):
-            display_frame = cv_stream.prepare_display_frame(
+            display_frame = overlay.prepare_display_frame(
                 frame,
                 result,
                 show_full_frame=False,
@@ -96,7 +96,7 @@ class MarkerIdMergeTests(unittest.TestCase):
             output_size=(12, 12),
         )
         with mock.patch.object(overlay, "draw_tracking_status"):
-            corrected = cv_stream.prepare_display_frame(
+            corrected = overlay.prepare_display_frame(
                 frame,
                 result,
                 show_full_frame=False,
@@ -108,14 +108,14 @@ class MarkerIdMergeTests(unittest.TestCase):
     def test_confirm_key_reports_tracker_state(self):
         tracker = mock.Mock()
         tracker.confirm_calibration.return_value = True
-        self.assertIn("locked", cv_stream.confirm_calibration_key(tracker))
+        self.assertIn("locked", pipeline.confirm_calibration_key(tracker))
 
         tracker.confirm_calibration.return_value = False
         tracker.calibration_confirmed = True
-        self.assertIn("already locked", cv_stream.confirm_calibration_key(tracker))
+        self.assertIn("already locked", pipeline.confirm_calibration_key(tracker))
 
         tracker.calibration_confirmed = False
-        self.assertIn("not ready", cv_stream.confirm_calibration_key(tracker))
+        self.assertIn("not ready", pipeline.confirm_calibration_key(tracker))
 
     def test_locked_display_draws_only_the_carriage_marker(self):
         corners = np.zeros((1, 4, 2), dtype=np.float32)
@@ -135,8 +135,8 @@ class MarkerIdMergeTests(unittest.TestCase):
         )
         frame = np.zeros((800, 1200, 3), dtype=np.uint8)
 
-        with mock.patch.object(cv_stream.cv2.aruco, "drawDetectedMarkers") as draw:
-            cv_stream.draw_tracking_status(frame, result)
+        with mock.patch.object(cv2.aruco, "drawDetectedMarkers") as draw:
+            overlay.draw_tracking_status(frame, result)
 
         np.testing.assert_array_equal(
             np.asarray(draw.call_args[0][2]).reshape(-1),
@@ -151,7 +151,7 @@ class MarkerIdMergeTests(unittest.TestCase):
             mock.patch.object(overlay, "draw_tracking_status"),
             mock.patch.object(overlay, "draw_pose_status") as draw_pose,
         ):
-            display_frame = cv_stream.prepare_display_frame(
+            display_frame = overlay.prepare_display_frame(
                 frame,
                 result,
                 show_full_frame=True,
@@ -160,32 +160,12 @@ class MarkerIdMergeTests(unittest.TestCase):
 
         draw_pose.assert_called_once_with(display_frame, pose, None)
 
-    def test_open_stream_retries_until_camera_is_available(self):
-        unavailable_stream = mock.Mock()
-        unavailable_stream.isOpened.return_value = False
-        available_stream = mock.Mock()
-        available_stream.isOpened.return_value = True
-        with (
-            mock.patch.object(
-                cv_stream.cv2,
-                "VideoCapture",
-                side_effect=[unavailable_stream, available_stream],
-            ) as video_capture,
-            mock.patch.object(cv_stream.time, "sleep") as sleep,
-        ):
-            result = cv_stream.open_stream("http://camera/stream")
-
-        self.assertIs(result, available_stream)
-        unavailable_stream.release.assert_called_once_with()
-        sleep.assert_called_once_with(cv_stream.STREAM_RETRY_SECONDS)
-        self.assertEqual(video_capture.call_count, 2)
-
 
 class LimitAreaDisplayTests(unittest.TestCase):
     def test_limit_rect_pixels_uses_marker_area_scale(self):
         working_area = limit_area.LimitArea(-600, -400, 1200, 800)
 
-        top_left, bottom_right = cv_stream.limit_rect_pixels(
+        top_left, bottom_right = overlay.limit_rect_pixels(
             (600, 400), working_area, (1000, 667)
         )
 

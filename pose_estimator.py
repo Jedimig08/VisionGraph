@@ -313,7 +313,9 @@ class PoseEstimator:
         refined = False
         fit_error = None
         refinement_reason = ""
-        if config.subpixel.enabled:
+        if predicted:
+            refinement_reason = "predicted pose is not refined"
+        elif config.subpixel.enabled:
             if frame is None:
                 refinement_reason = "no frame supplied"
             else:

@@ -45,6 +45,17 @@ class StateStoreTests(unittest.TestCase):
 
             self.assertEqual(path.read_bytes(), b"second")
 
+    def test_atomic_write_uses_a_unique_temp_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "vision_state.json"
+            shared = path.with_suffix(path.suffix + ".tmp")
+            shared.write_bytes(b"another writer")
+
+            state_store.atomic_write_bytes(path, b"fresh")
+
+            self.assertEqual(path.read_bytes(), b"fresh")
+            self.assertEqual(shared.read_bytes(), b"another writer")
+
 
 if __name__ == "__main__":
     unittest.main()

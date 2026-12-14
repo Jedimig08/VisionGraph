@@ -81,7 +81,12 @@ class MjpegSource:
                 frames = jpeg_frames(self.url, timeout=self.timeout)
                 jpeg = next(frames)
                 self._frames = frames
-                return decode_jpeg(jpeg)
+                frame = decode_jpeg(jpeg)
+                if frame is None:
+                    self.on_error(
+                        "Skipped an undecodable camera frame; continuing..."
+                    )
+                return frame
             except StopIteration:
                 self._frames = None
             except Exception as exc:  # network errors, timeouts, decode failures
@@ -111,7 +116,11 @@ class MjpegSource:
                 self.on_error(f"Camera stream error; reconnecting... ({exc})")
                 self._frames = None
                 continue
-            return decode_jpeg(jpeg)
+            frame = decode_jpeg(jpeg)
+            if frame is None:
+                self.on_error("Skipped an undecodable camera frame; continuing...")
+                continue
+            return frame
         return None
 
     def __iter__(self):

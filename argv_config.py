@@ -159,6 +159,20 @@ def resolve(
     return config
 
 
+def _remember_limit(area, limit_path):
+    """Persist a limit area built from flags so later runs can omit them.
+
+    Tests and callers that pass an explicit ``limit_path`` are left alone; only
+    the real default location is written, and a write failure is non-fatal.
+    """
+    if limit_path is not None:
+        return
+    try:
+        limit_area.save(area)
+    except OSError:
+        pass
+
+
 def _resolve_limit(argv, args, config, limit_path):
     raw = [getattr(args, flag.replace("-", "_"), None) for flag in RAW_LIMIT_FLAGS]
     if any(value is not None for value in raw):
@@ -169,9 +183,11 @@ def _resolve_limit(argv, args, config, limit_path):
             )
             raise ConfigError(format_error(argv, missing, "missing for raw limit area"))
         try:
-            return limit_area.LimitArea(*(float(value) for value in raw))
+            area = limit_area.LimitArea(*(float(value) for value in raw))
         except (TypeError, ValueError) as exc:
             raise ConfigError(format_error(argv, "margin-mm", str(exc))) from exc
+        _remember_limit(area, limit_path)
+        return area
 
     scale = getattr(args, "limit_scale", None)
     warning = getattr(args, "warning_scale", None)
@@ -181,7 +197,7 @@ def _resolve_limit(argv, args, config, limit_path):
         if warning is None:
             raise ConfigError(format_error(argv, "warning-scale", "missing"))
         try:
-            return limit_area.from_scales(
+            area = limit_area.from_scales(
                 config["marker_width"],
                 config["marker_height"],
                 float(scale),
@@ -189,6 +205,8 @@ def _resolve_limit(argv, args, config, limit_path):
             )
         except (TypeError, ValueError) as exc:
             raise ConfigError(format_error(argv, "warning-scale", str(exc))) from exc
+        _remember_limit(area, limit_path)
+        return area
 
     try:
         saved = limit_area.load(limit_path)

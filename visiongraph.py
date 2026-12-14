@@ -18,6 +18,10 @@ def _requested_sink(argv):
     return "render"
 
 
+# Qt's platform plugin must be chosen before OpenCV/highgui initialises, which
+# can happen as soon as a module below imports cv2.  This pre-parse is only an
+# environment hint for that import; argparse in main() stays authoritative and
+# main() re-applies the hint for programmatic callers.
 if _requested_sink(sys.argv[1:]) != "json":
     os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
     os.environ.setdefault("QT_QPA_FONTDIR", "/usr/share/fonts")
@@ -36,8 +40,20 @@ import sources
 
 
 FPS_WINDOW_SECONDS = 3.0
-FPS_LEVELS = (15, 12, 10, 8, 5)
 CALIBRATION_RETRY_SECONDS = 15.0
+
+
+def _fps_levels(requested_fps):
+    """Descending FPS ladder that can step below the requested rate."""
+    requested = float(requested_fps)
+    levels = [requested]
+    floor = min(1.0, requested)
+    while len(levels) < 6:
+        next_level = max(floor, round(levels[-1] * 0.8, 1))
+        if next_level >= levels[-1]:
+            break
+        levels.append(next_level)
+    return tuple(levels)
 
 
 def build_parser():
@@ -89,6 +105,9 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.sink != "json":
+        os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
+        os.environ.setdefault("QT_QPA_FONTDIR", "/usr/share/fonts")
     if args.sink == "json" and not args.output:
         parser.error("--output is required with --sink json")
     config = _resolve_config(parser, argv, args)
@@ -126,8 +145,8 @@ def main(argv=None):
         resolution_index = resolutions.index((width, height))
     except ValueError:
         resolution_index = 0
-    fps_levels = tuple(sorted(set([requested_fps] + list(FPS_LEVELS)), reverse=True))
-    fps_index = fps_levels.index(requested_fps)
+    fps_levels = _fps_levels(requested_fps)
+    fps_index = 0
 
     frame_times = deque()
     slow_windows = 0

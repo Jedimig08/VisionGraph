@@ -54,9 +54,12 @@ class LimitArea:
         object.__setattr__(self, "ymin_mm", values[1])
         object.__setattr__(self, "xmax_mm", values[2])
         object.__setattr__(self, "ymax_mm", values[3])
-        object.__setattr__(self, "margin_mm", margin_x)
         object.__setattr__(self, "margin_x_mm", margin_x)
         object.__setattr__(self, "margin_y_mm", margin_y)
+        # ``margin_mm`` is the legacy uniform margin. Only collapse the per-axis
+        # values into it when they agree, so it never hides a distinct y margin.
+        if margin_x == margin_y:
+            object.__setattr__(self, "margin_mm", margin_x)
 
     @property
     def bounds(self):
@@ -111,22 +114,6 @@ class LimitArea:
             raise ValueError(f"Limit area is missing {exc.args[0]}") from exc
 
 
-def default_for(marker_width_mm, marker_height_mm, margin_mm=None):
-    """Build a limit area inset inside the calibrated marker area."""
-    width = float(marker_width_mm)
-    height = float(marker_height_mm)
-    if not math.isfinite(width) or not math.isfinite(height) or width <= 0 or height <= 0:
-        raise ValueError("Marker-area dimensions must be finite and positive")
-    if margin_mm is None:
-        margin_mm = min(width, height) * 0.05
-    margin = float(margin_mm)
-    if not math.isfinite(margin) or margin < 0:
-        raise ValueError("Limit-area margin must be finite and non-negative")
-    if margin * 2 >= min(width, height):
-        raise ValueError("Limit-area margin is too large for the marker area")
-    return LimitArea(margin, margin, width - margin, height - margin, margin)
-
-
 def from_scales(marker_width_mm, marker_height_mm, limit_scale=2.0, warning_scale=1.8):
     """Build rectangles centered on the marker area using scale factors.
 
@@ -159,9 +146,8 @@ def from_scales(marker_width_mm, marker_height_mm, limit_scale=2.0, warning_scal
         ymin,
         xmin + limit_width,
         ymin + limit_height,
-        margin_x,
-        margin_x,
-        margin_y,
+        margin_x_mm=margin_x,
+        margin_y_mm=margin_y,
     )
 
 

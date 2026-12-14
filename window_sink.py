@@ -47,10 +47,13 @@ class WindowSink:
             view_label = "View: calibrated area (locked)"
         else:
             view_label = "View: calibrated area"
+        frame_height = display.shape[0]
+        view_y = max(25, frame_height - 48)
+        rate_y = max(25, frame_height - 18)
         cv2.putText(
             display,
             view_label,
-            (20, 225),
+            (20, view_y),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.7,
             (0, 255, 255),
@@ -61,7 +64,7 @@ class WindowSink:
             cv2.putText(
                 display,
                 f"Live rate: {stream_fps:.1f} FPS",
-                (20, 195),
+                (20, rate_y),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.7,
                 (0, 255, 255),

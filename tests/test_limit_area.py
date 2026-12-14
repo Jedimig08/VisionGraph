@@ -60,12 +60,6 @@ class LimitAreaTests(unittest.TestCase):
         self.assertTrue(area.contains(10, 100))
         self.assertFalse(area.inside_core(10, 100))
 
-    def test_default_fits_inside_the_marker_area(self):
-        area = limit_area.default_for(600, 400, 20)
-
-        self.assertEqual(area.bounds, (20, 20, 580, 380))
-        self.assertEqual(area.margin_mm, 20)
-
     def test_save_and_load_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "nested" / "limit_area.json"

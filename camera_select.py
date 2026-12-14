@@ -2,7 +2,7 @@
 
 Queries the CommandHub ``/api/cameras`` endpoint and chooses the camera
 that is most suitable, together with a moderate frame rate and resolution.
-It only performs selection; the stream itself is opened in ``cv_stream``.
+It only performs selection; the MJPEG stream is read in ``sources``.
 """
 
 import json
@@ -95,50 +95,6 @@ def select_camera(cameras=None):
     return max(cameras, key=score_camera)
 
 
-def choose_starting_camera(cameras, default_camera=None):
-    """Prompt for a camera, defaulting to the highest-scoring camera."""
-    if not cameras:
-        raise RuntimeError("CommandHub reported no cameras")
-
-    default_camera = default_camera or select_camera(cameras)
-    print("Available cameras:")
-    for index, camera in enumerate(cameras, start=1):
-        details = " ".join(
-            value for value in (camera.get("facing"), camera.get("type")) if value
-        )
-        print(f"  {index}. {camera['id']} ({details})")
-
-    while True:
-        try:
-            choice = input(
-                f"Choose camera [1-{len(cameras)}, Enter for recommended "
-                f"{default_camera['id']}]: "
-            ).strip()
-        except EOFError:
-            return default_camera
-
-        if not choice:
-            return default_camera
-        try:
-            index = int(choice) - 1
-        except ValueError:
-            index = -1
-        if 0 <= index < len(cameras):
-            return cameras[index]
-        print(f"Enter a number from 1 to {len(cameras)}, or press Enter for the recommended camera.")
-
-
-def choose_resolution(camera, width=MODERATE_WIDTH, height=MODERATE_HEIGHT):
-    """Pick the supported resolution closest to the requested moderate size."""
-    resolutions = camera.get("supportedResolutions", [])
-    if not resolutions:
-        return width, height
-
-    target = width * height
-    best = min(resolutions, key=lambda res: abs(res["width"] * res["height"] - target))
-    return best["width"], best["height"]
-
-
 def choose_resolution_steps(camera, width=MODERATE_WIDTH, height=MODERATE_HEIGHT):
     """Return supported resolutions from best quality to lower quality."""
     resolutions = camera.get("supportedResolutions", [])
@@ -164,4 +120,4 @@ def choose_resolution_steps(camera, width=MODERATE_WIDTH, height=MODERATE_HEIGHT
 
 def stream_url(camera, width=MODERATE_WIDTH, height=MODERATE_HEIGHT, fps=MODERATE_FPS):
     """Build the camera stream URL for the selected camera and resolution."""
-    return f"{discovery.app_url()}/stream/{camera['id']}?res={width}x{height}&fps={fps}"
+    return f"{discovery.app_url()}/stream/{camera['id']}?res={width}x{height}&fps={fps:g}"

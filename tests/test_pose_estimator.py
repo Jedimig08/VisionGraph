@@ -1,6 +1,7 @@
 import math
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -239,6 +240,28 @@ class PoseEstimatorTests(unittest.TestCase):
         self.assertAlmostEqual(pose.prediction_age_seconds, 0.2)
         self.assertAlmostEqual(pose.x_px, 500.0)
         self.assertAlmostEqual(pose.angle_deg, 10.0)
+
+    def test_predicted_pose_is_not_subpixel_refined(self):
+        estimator = self.make_estimator()
+        corners = rotated_square((500, 250), 40, 10)
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+
+        with mock.patch.object(
+            pose_estimator.subpixel_refiner,
+            "refine_marker_corners",
+            side_effect=AssertionError("refined a prediction"),
+        ) as refine:
+            pose = estimator.update(
+                result_with_track(corners, is_live=False, age=0.1),
+                frame=frame,
+                now=0.1,
+            )
+
+        refine.assert_not_called()
+        self.assertTrue(pose.valid)
+        self.assertTrue(pose.predicted)
+        self.assertFalse(pose.refined)
+        self.assertIn("predicted", pose.refinement_reason)
 
     def test_expired_or_disabled_predictions_are_rejected(self):
         corners = rotated_square((500, 250), 40, 0)

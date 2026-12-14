@@ -1,7 +1,6 @@
 import math
 
 import camera_select
-import marker_tracking
 
 
 def validate_dimensions(width, height):
@@ -40,27 +39,3 @@ def select_camera(cameras, camera_id=None):
         raise RuntimeError(f"camera {camera_id} is not available")
     return camera_select.select_camera(cameras)
 
-
-def select_resolution(camera, resolution=None):
-    if not resolution:
-        return camera_select.choose_resolution(
-            camera,
-            camera_select.MODERATE_WIDTH,
-            camera_select.MODERATE_HEIGHT,
-        )
-    width, height = resolution
-    supported = {
-        (int(entry["width"]), int(entry["height"]))
-        for entry in camera.get("supportedResolutions", [])
-    }
-    if supported and (width, height) not in supported:
-        return camera_select.choose_resolution(camera, width, height)
-    return width, height
-
-
-def output_size_for_marker_area(width, height):
-    return marker_tracking.output_size_for_area(width, height)
-
-
-def output_size_for_area(width, height):
-    return output_size_for_marker_area(width, height)

@@ -12,7 +12,6 @@ import termux_web
 
 class FakeProcessor:
     def __init__(self):
-        self.started_with = None
         self.debug_frames = None
         self.stopped = False
         self.refreshed = False
@@ -48,10 +47,7 @@ class FakeProcessor:
         self.refreshed = True
         return {"refreshed": True, "message": "found 2 cameras"}
 
-    def request_start(self, payload):
-        self.started_with = payload
-        if payload.get("camera_id") == "bad":
-            return {"started": False, "message": "bad camera"}
+    def request_start(self):
         return {"started": True, "message": "started"}
 
     def stop(self):
@@ -178,17 +174,34 @@ class ProcessorTests(unittest.TestCase):
         self.assertFalse(result["started"])
 
     def test_stop_terminates_the_worker(self):
+        process = mock.Mock()
+        process.pid = 4242
+        process.wait.return_value = 0
+        self.processor.process = process
         self.processor.pid = 4242
-        with (
-            mock.patch.object(termux_web.os, "killpg") as killpg,
-            mock.patch.object(
-                termux_web.os, "kill", side_effect=ProcessLookupError
-            ),
-        ):
+        with mock.patch.object(termux_web.os, "killpg") as killpg:
             result = self.processor.stop()
         self.assertTrue(result["stopped"])
         self.assertIsNone(self.processor.pid)
+        self.assertIsNone(self.processor.process)
         killpg.assert_called_once()
+        process.wait.assert_called_once()
+
+    def test_alive_reaps_a_finished_worker(self):
+        process = mock.Mock()
+        process.poll.return_value = 0
+        self.processor.process = process
+        self.processor.pid = 4242
+        self.assertFalse(self.processor._alive())
+        self.assertIsNone(self.processor.process)
+        self.assertIsNone(self.processor.pid)
+
+    def test_alive_reports_a_running_worker(self):
+        process = mock.Mock()
+        process.poll.return_value = None
+        self.processor.process = process
+        self.processor.pid = 4242
+        self.assertTrue(self.processor._alive())
 
     def test_state_json_reads_the_worker_snapshot(self):
         self.state_path.write_text(
