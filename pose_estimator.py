@@ -257,7 +257,7 @@ class PoseEstimator:
 
         When ``frame`` is supplied and subpixel refinement is enabled, the
         marker-4 corners are refined from edge lines before the homography is
-        applied.  Refinement failures fall back to the ArUco corners.
+        applied.  Refinement failures use the ArUco corners.
         """
         now = time.monotonic() if now is None else float(now)
         config = self.config

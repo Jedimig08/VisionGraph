@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import math
 from types import SimpleNamespace
 
@@ -59,14 +60,30 @@ def resolution_options(camera):
     ]
 
 
+def parse_marker_area(value):
+    """Parse a marker-area size like ``600x400`` (width x height, mm)."""
+    if not value:
+        return None
+    parts = str(value).lower().replace("x", ":").split(":")
+    if len(parts) != 2:
+        raise ValueError("marker area must look like 600x400")
+    try:
+        width, height = float(parts[0]), float(parts[1])
+    except ValueError as exc:
+        raise ValueError("marker area must look like 600x400") from exc
+    setup_config.validate_dimensions(width, height)
+    return width, height
+
+
 def add_arguments(parser, *, marker_area=False, limit=False):
     """Add the shared configuration flags to an argparse parser."""
     parser.add_argument("--camera-id")
     parser.add_argument("--res")
     parser.add_argument("--fps", type=float)
     if marker_area:
-        parser.add_argument("--marker-width", type=float)
-        parser.add_argument("--marker-height", type=float)
+        parser.add_argument("--marker-area", help="marker area as WxH in mm, e.g. 600x400")
+        parser.add_argument("--marker-width", type=float, help=argparse.SUPPRESS)
+        parser.add_argument("--marker-height", type=float, help=argparse.SUPPRESS)
     if limit:
         parser.add_argument("--limit-scale", type=float)
         parser.add_argument("--warning-scale", type=float)
@@ -142,21 +159,91 @@ def resolve(
         "marker_width": None,
         "marker_height": None,
         "area": None,
+        "source": "mjpeg",
+        "video": None,
     }
 
-    if require_marker_area:
-        for flag, key in (("marker-width", "marker_width"), ("marker-height", "marker_height")):
-            value = getattr(args, key, None)
-            try:
-                value = float(value)
-                setup_config.validate_dimensions(value, value)
-            except (TypeError, ValueError) as exc:
-                raise ConfigError(format_error(argv, flag, "missing or invalid")) from exc
-            config[key] = value
-
+    _resolve_marker_area(
+        argv,
+        args,
+        config,
+        require_marker_area=require_marker_area,
+    )
     if require_limit:
         config["area"] = _resolve_limit(argv, args, config, limit_path)
     return config
+
+
+def resolve_video(
+    argv,
+    args,
+    *,
+    require_marker_area=False,
+    require_limit=False,
+    limit_path=None,
+    default_marker_area=None,
+):
+    """Resolve video-source settings without contacting CommandHub."""
+    config = {
+        "camera": None,
+        "cameras": [],
+        "camera_id": None,
+        "resolution": None,
+        "fps": None,
+        "marker_width": None,
+        "marker_height": None,
+        "area": None,
+        "source": "video",
+        "video": getattr(args, "video", None),
+    }
+    _resolve_marker_area(
+        argv,
+        args,
+        config,
+        require_marker_area=require_marker_area,
+        default_marker_area=default_marker_area,
+    )
+    if require_limit:
+        config["area"] = _resolve_limit(argv, args, config, limit_path)
+    return config
+
+
+def _resolve_marker_area(
+    argv, args, config, *, require_marker_area=False, default_marker_area=None
+):
+    if not require_marker_area:
+        return
+    raw_area = getattr(args, "marker_area", None)
+    if not raw_area and default_marker_area is not None:
+        if isinstance(default_marker_area, str):
+            raw_area = default_marker_area
+        else:
+            width, height = default_marker_area
+            raw_area = f"{float(width):g}x{float(height):g}"
+    if raw_area:
+        try:
+            width, height = parse_marker_area(raw_area)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(
+                format_error(argv, "marker-area", str(exc), ["600x400"])
+            ) from exc
+        config["marker_width"] = width
+        config["marker_height"] = height
+        return
+    width = getattr(args, "marker_width", None)
+    height = getattr(args, "marker_height", None)
+    if width is None and height is None:
+        raise ConfigError(
+            format_error(argv, "marker-area", "missing (use WxH in mm)", ["600x400"])
+        )
+    for flag, key in (("marker-width", "marker_width"), ("marker-height", "marker_height")):
+        value = getattr(args, key, None)
+        try:
+            value = float(value)
+            setup_config.validate_dimensions(value, value)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(format_error(argv, flag, "missing or invalid")) from exc
+        config[key] = value
 
 
 def _remember_limit(area, limit_path):

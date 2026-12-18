@@ -32,16 +32,20 @@ class WindowSink:
             self.window_name, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN
         )
 
-    def render(self, step, frame, stream_fps=None):
+    def render(
+        self, step, frame, stream_fps=None, roi_debug=None, force_full_frame=False
+    ):
+        show_full_frame = self.show_full_frame or force_full_frame
         display = overlay.prepare_display_frame(
             frame,
             step.result,
-            self.show_full_frame,
+            show_full_frame,
             step.estimate,
             self.marker_area,
             self.working_area,
+            roi_debug=roi_debug,
         )
-        if self.show_full_frame or step.result.calibration is None:
+        if show_full_frame or step.result.calibration is None:
             view_label = "View: full camera frame"
         elif getattr(step.result, "calibration_confirmed", False):
             view_label = "View: calibrated area (locked)"

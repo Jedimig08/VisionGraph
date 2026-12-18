@@ -208,8 +208,170 @@ def draw_pose_status(frame, estimate, working_area=None):
         )
 
 
+ROI_ID_COLOURS = {
+    0: (0, 0, 255),
+    1: (0, 255, 0),
+    2: (255, 255, 0),
+    3: (255, 0, 0),
+    4: (255, 0, 255),
+}
+
+
+def _roi_text(frame, text, origin, colour, scale=0.5, thickness=1):
+    x, y = (int(round(float(value))) for value in origin)
+    cv2.putText(
+        frame,
+        str(text),
+        (x, y),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        scale,
+        colour,
+        thickness,
+        cv2.LINE_AA,
+    )
+
+
+def _roi_polygon(frame, corners, colour, thickness=2):
+    points = np.asarray(corners, dtype=np.float32).reshape(-1, 2)
+    if points.shape[0] < 3:
+        return
+    points = np.round(points).astype(np.int32).reshape(-1, 1, 2)
+    cv2.polylines(frame, [points], True, colour, thickness, cv2.LINE_AA)
+
+
+def _roi_corner_array(value):
+    if value is None:
+        return None
+    points = np.asarray(value, dtype=np.float32)
+    if points.size != 8 or not np.isfinite(points).all():
+        return None
+    return points.reshape(4, 2)
+
+
+def _roi_point(value, default_point):
+    points = np.asarray(value, dtype=np.float32).reshape(-1)
+    if points.size < 2 or not np.isfinite(points[:2]).all():
+        return np.asarray(default_point, dtype=np.float32)
+    return points[:2]
+
+
+def draw_roi_debug(frame, debug):
+    if not debug:
+        return frame
+    candidates = debug.get("candidates") or []
+    for candidate in candidates:
+        corners = _roi_corner_array(candidate.get("corners"))
+        if corners is None:
+            continue
+        marker_id = candidate.get("assigned_id")
+        confirmed = bool(candidate.get("confirmed", True))
+        area_ok = bool(candidate.get("area_ok", True))
+        if not confirmed:
+            colour = (0, 0, 255)
+        elif marker_id is None:
+            colour = (0, 255, 255) if area_ok else (0, 165, 255)
+        else:
+            colour = ROI_ID_COLOURS.get(int(marker_id), (0, 255, 255))
+            if not area_ok:
+                colour = (0, 165, 255)
+        _roi_polygon(frame, corners, colour, 2 if area_ok and confirmed else 1)
+        center = _roi_point(candidate.get("center"), corners.mean(axis=0))
+        label = (
+            f"{marker_id if marker_id is not None else '?'} "
+            f"A={candidate.get('area', 0):.0f} "
+            f"{'BW' if confirmed else 'NW'}{'' if area_ok else '!S'}"
+        )
+        _roi_text(frame, label, (center[0] + 4, center[1] - 4), colour, 0.45)
+        if not confirmed:
+            reason = str(candidate.get("reason") or "")
+            if reason:
+                _roi_text(
+                    frame,
+                    reason,
+                    (center[0] + 4, center[1] + 8),
+                    colour,
+                    0.4,
+                )
+
+    seed = debug.get("carriage_seed")
+    if seed:
+        seed_corners = _roi_corner_array(seed.get("corners"))
+        if seed_corners is not None:
+            centre = seed_corners.mean(axis=0)
+            _roi_polygon(frame, seed_corners, (0, 255, 128), 3)
+            _roi_text(
+                frame,
+                "4 ArUco seed",
+                (centre[0] + 4, centre[1] - 18),
+                (0, 255, 128),
+                0.5,
+                1,
+            )
+
+    boxes = debug.get("boxes") or {}
+    for marker_id, box in sorted(boxes.items(), key=lambda item: int(item[0])):
+        x, y, width, height = (int(round(float(value))) for value in box)
+        colour = ROI_ID_COLOURS.get(int(marker_id), (0, 255, 0))
+        cv2.rectangle(
+            frame, (x, y), (x + width, y + height), colour, 1, cv2.LINE_AA
+        )
+        _roi_text(frame, f"ROI {marker_id}", (x, y - 4), colour, 0.45)
+
+    refinements = debug.get("refinements") or {}
+    for marker_id, item in sorted(refinements.items(), key=lambda entry: int(entry[0])):
+        colour = ROI_ID_COLOURS.get(int(marker_id), (0, 255, 0))
+        corners = _roi_corner_array(item.get("corners"))
+        if corners is not None:
+            _roi_polygon(frame, corners, colour, 2)
+            for corner in corners:
+                cv2.circle(
+                    frame,
+                    (int(round(corner[0])), int(round(corner[1]))),
+                    3,
+                    colour,
+                    -1,
+                    cv2.LINE_AA,
+                )
+            anchor = corners.mean(axis=0)
+        else:
+            anchor = np.asarray([12.0, 80.0], dtype=np.float32)
+        success = bool(item.get("success"))
+        reason = str(item.get("reason") or "")
+        label = f"{marker_id} {'OK' if success else 'FAIL'}"
+        if reason and not success:
+            label += f" {reason}"
+        _roi_text(frame, label, (anchor[0] + 4, anchor[1] + 16), colour, 0.5, 1)
+
+    status = debug.get("status")
+    if status:
+        reference_area = debug.get("reference_area")
+        if reference_area:
+            status += f" | ref A={float(reference_area):.0f}"
+        discovered = debug.get("calibration_candidates") or {}
+        if discovered:
+            stable = sum(
+                1 for item in discovered.values() if bool(item.get("stable"))
+            )
+            status += f" | discovered {stable}/{len(discovered)}"
+        _roi_text(
+            frame,
+            f"ROI DEBUG [{debug.get('mode', 'roi')}]: {status}",
+            (12, frame.shape[0] - 12),
+            (255, 255, 255),
+            0.55,
+            2,
+        )
+    return frame
+
+
 def prepare_display_frame(
-    frame, result, show_full_frame, pose=None, marker_area=None, working_area=None
+    frame,
+    result,
+    show_full_frame,
+    pose=None,
+    marker_area=None,
+    working_area=None,
+    roi_debug=None,
 ):
     homography = None
     if not show_full_frame and result.calibration is not None:
@@ -223,4 +385,5 @@ def prepare_display_frame(
         display_frame = frame.copy()
     draw_tracking_status(display_frame, result, homography, marker_area, working_area)
     draw_pose_status(display_frame, pose, working_area)
+    draw_roi_debug(display_frame, roi_debug)
     return display_frame

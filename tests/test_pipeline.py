@@ -24,7 +24,7 @@ class VisionPipelineTests(unittest.TestCase):
         first = pipe.step(frame, now=1.0)
         second = pipe.step(frame, now=2.0)
 
-        pipe.detector.detect.assert_called_with(frame)
+        pipe.detector.detect.assert_called_with(frame, priors=None)
         pipe.tracker.update.assert_any_call(
             "corners", "ids", 2, frame.shape, now=1.0
         )
@@ -46,11 +46,17 @@ class VisionPipelineTests(unittest.TestCase):
     def test_reset_rebuilds_tracker_and_resets_pose(self):
         pipe = self.make_pipeline()
         old_tracker = pipe.tracker
+        pipe.priors = {0: np.zeros((4, 2))}
+        pipe.bootstrap_priors = {0: np.zeros((4, 2))}
+        pipe.roi_debug = {"status": "stale"}
 
         pipe.reset()
 
         self.assertIsNot(pipe.tracker, old_tracker)
         pipe.pose.reset.assert_called_once_with()
+        self.assertIsNone(pipe.priors)
+        self.assertIsNone(pipe.bootstrap_priors)
+        self.assertIsNone(pipe.roi_debug)
 
     def test_confirm_calibration_delegates_to_tracker(self):
         pipe = self.make_pipeline()
@@ -70,6 +76,199 @@ class VisionPipelineTests(unittest.TestCase):
 
         tracker.calibration_confirmed = False
         self.assertIn("not ready", pipeline.confirm_calibration_key(tracker))
+
+
+    def test_bootstrap_step_builds_priors_from_geometric_candidates(self):
+        pipe = pipeline.VisionPipeline(600, 400, roi_detection=True)
+        frame = np.full((720, 1280, 3), 245, dtype=np.uint8)
+        centers = {0:(120,100),1:(1160,100),3:(1160,620),2:(120,620),4:(640,360)}
+        def draw(center, size=70):
+            pts = np.asarray([[-size/2,-size/2],[size/2,-size/2],[size/2,size/2],[-size/2,size/2]], dtype=np.float32)
+            p = (pts + np.asarray(center, dtype=np.float32)).astype(np.int32)
+            cv2 = __import__('cv2')
+            cv2.fillConvexPoly(frame, p, (20, 20, 20))
+            inner = ((pts*0.65) + np.asarray(center, dtype=np.float32)).astype(np.int32)
+            cv2.fillConvexPoly(frame, inner, (235, 235, 235))
+        for c in centers.values():
+            draw(c)
+        # Run a few times to satisfy tracker stability.
+        step = None
+        for i in range(4):
+            step = pipe.bootstrap_step(frame, now=i * 0.1)
+        self.assertIsNotNone(step)
+        self.assertTrue(step.result.calibrated)
+        self.assertEqual(pipe.roi_debug["mode"], "bootstrap")
+        self.assertTrue(pipe.roi_debug["candidates"])
+        self.assertTrue(pipe.roi_debug["boxes"])
+        self.assertIn("bootstrap:", pipe.roi_debug["status"])
+        priors = pipe.finish_bootstrap()
+        self.assertIsNotNone(priors)
+        self.assertEqual(set(priors), {0,1,2,3,4})
+
+    def test_finish_bootstrap_seeds_carriage_from_corner_priors(self):
+        pipe = pipeline.VisionPipeline(
+            600, 400, roi_detection=True, previous_with_roi=True
+        )
+
+        def square(center):
+            x, y = center
+            return np.asarray(
+                [[x - 10, y - 10], [x + 10, y - 10], [x + 10, y + 10], [x - 10, y + 10]],
+                dtype=np.float64,
+            )
+
+        pipe.bootstrap_priors = {
+            0: square((100, 100)),
+            1: square((1100, 100)),
+            3: square((1100, 700)),
+            2: square((100, 700)),
+        }
+
+        priors = pipe.finish_bootstrap()
+
+        self.assertEqual(set(priors), {0, 1, 2, 3, 4})
+        np.testing.assert_allclose(
+            priors[4].mean(axis=0), np.asarray([600.0, 400.0])
+        )
+
+    def test_geometric_bootstrap_waits_for_aruco_carriage_seed(self):
+        pipe = pipeline.VisionPipeline(
+            600, 400, roi_detection=True, geometric_detection=True
+        )
+        result = mock.Mock()
+        result.calibrated = True
+        result.live_corners = {
+            0: np.asarray([[0, 0], [10, 0], [10, 10], [0, 10]], dtype=np.float64),
+            1: np.asarray([[90, 0], [100, 0], [100, 10], [90, 10]], dtype=np.float64),
+            3: np.asarray([[90, 70], [100, 70], [100, 80], [90, 80]], dtype=np.float64),
+            2: np.asarray([[0, 70], [10, 70], [10, 80], [0, 80]], dtype=np.float64),
+        }
+        frame = np.zeros((80, 100, 3), dtype=np.uint8)
+        with (
+            mock.patch.object(pipe.detector, "detect_seed_carriage", return_value=None),
+            mock.patch.object(pipe.detector, "_detect_aruco", return_value=([], None, 0)),
+            mock.patch.object(
+                pipeline.marker_tracking, "find_marker_squares", return_value=[]
+            ),
+            mock.patch.object(pipe.tracker, "update", return_value=result),
+            mock.patch.object(pipe.pose, "update", return_value="pose-estimate"),
+        ):
+            step = pipe.bootstrap_step(frame, now=1.0)
+
+        self.assertTrue(step.result.calibrated)
+        self.assertFalse(pipe.bootstrap_ready)
+        self.assertIn("waiting for ArUco carriage", pipe.roi_debug["status"])
+        self.assertIsNone(pipe.finish_bootstrap())
+
+    def test_bootstrap_falls_back_to_aruco_when_geometry_finds_nothing(self):
+        pipe = pipeline.VisionPipeline(600, 400, roi_detection=True)
+        frame = np.zeros((80, 100, 3), dtype=np.uint8)
+        aruco_corners = [
+            np.asarray([[0, 0], [10, 0], [10, 10], [0, 10]], dtype=np.float64),
+            np.asarray([[90, 0], [100, 0], [100, 10], [90, 10]], dtype=np.float64),
+            np.asarray([[90, 70], [100, 70], [100, 80], [90, 80]], dtype=np.float64),
+            np.asarray([[0, 70], [10, 70], [10, 80], [0, 80]], dtype=np.float64),
+            np.asarray([[45, 35], [55, 35], [55, 45], [45, 45]], dtype=np.float64),
+        ]
+        aruco_ids = np.asarray([[0], [1], [3], [2], [4]], dtype=np.int32)
+        result = mock.Mock()
+        result.calibrated = True
+        result.live_corners = {i: c for i, c in zip([0, 1, 3, 2, 4], aruco_corners)}
+        with (
+            mock.patch.object(pipe.detector, "_detect_aruco", return_value=(aruco_corners, aruco_ids, 0)),
+            mock.patch.object(pipeline.marker_tracking, "find_marker_squares", return_value=[]),
+            mock.patch.object(pipe.tracker, "update", return_value=result),
+            mock.patch.object(pipe.pose, "update", return_value="pose-estimate"),
+        ):
+            step = pipe.bootstrap_step(frame, now=1.0)
+        self.assertTrue(step.result.calibrated)
+        priors = pipe.finish_bootstrap()
+        self.assertEqual(set(priors), {0, 1, 2, 3, 4})
+
+    def test_geometric_bootstrap_seeds_carriage_from_aruco(self):
+        pipe = pipeline.VisionPipeline(
+            600, 400, roi_detection=True, geometric_detection=True
+        )
+        carriage_seed = np.asarray(
+            [[30, 20], [60, 20], [60, 50], [30, 50]], dtype=np.float64
+        )
+        result = mock.Mock()
+        result.calibrated = True
+        result.live_corners = {
+            0: np.asarray([[0, 0], [10, 0], [10, 10], [0, 10]], dtype=np.float64),
+            1: np.asarray([[90, 0], [100, 0], [100, 10], [90, 10]], dtype=np.float64),
+            3: np.asarray([[90, 70], [100, 70], [100, 80], [90, 80]], dtype=np.float64),
+            2: np.asarray([[0, 70], [10, 70], [10, 80], [0, 80]], dtype=np.float64),
+        }
+        frame = np.zeros((80, 100, 3), dtype=np.uint8)
+        with (
+            mock.patch.object(
+                pipe.detector, "detect_seed_carriage", return_value=carriage_seed
+            ),
+            mock.patch.object(
+                pipeline.marker_tracking, "find_marker_squares", return_value=[]
+            ),
+            mock.patch.object(pipe.tracker, "update", return_value=result),
+            mock.patch.object(pipe.pose, "update", return_value="pose-estimate"),
+        ):
+            pipe.bootstrap_step(frame, now=1.0)
+
+        self.assertTrue(pipe.bootstrap_ready)
+        self.assertIn("carriage confirmed by ArUco", pipe.roi_debug["status"])
+        self.assertIsNotNone(pipe.roi_debug["carriage_seed"])
+        priors = pipe.finish_bootstrap()
+        np.testing.assert_allclose(priors[4], carriage_seed)
+
+    def test_roi_modes_are_configured_on_the_detector(self):
+        pipe = pipeline.VisionPipeline(
+            600,
+            400,
+            roi_detection=True,
+            previous_with_roi=True,
+            marker_size_ratio=2.0,
+        )
+
+        self.assertTrue(pipe.detector.roi_config.enabled)
+        self.assertTrue(pipe.detector.roi_config.previous_with_roi)
+        self.assertFalse(pipe.detector.roi_config.geometric_detection)
+        self.assertEqual(pipe.detector.roi_config.marker_size_ratio, 2.0)
+
+    def test_step_without_priors_does_not_scan_the_full_frame(self):
+        pipe = pipeline.VisionPipeline(
+            600, 400, roi_detection=True, geometric_detection=True
+        )
+        frame = np.zeros((60, 80, 3), dtype=np.uint8)
+
+        with mock.patch.object(
+            pipe.detector, "_detect_aruco", side_effect=AssertionError("full-frame scan")
+        ):
+            step = pipe.step(frame, now=1.0)
+
+        self.assertEqual(pipe.roi_debug["mode"], "geometric-roi")
+        self.assertIsNotNone(step)
+
+    def test_debug_full_frame_reports_black_square_candidates(self):
+        pipe = self.make_pipeline()
+        frame = np.zeros((40, 40, 3), dtype=np.uint8)
+        candidate = {
+            "corners": np.asarray([[2, 2], [10, 2], [10, 10], [2, 10]], dtype=np.float64),
+            "center": np.asarray([6, 6], dtype=np.float64),
+            "area": 64.0,
+            "compactness": 0.8,
+        }
+        with (
+            mock.patch.object(
+                pipeline.marker_tracking, "find_marker_squares", return_value=[candidate]
+            ),
+            mock.patch.object(
+                pipeline.marker_tracking, "_cluster_by_area", side_effect=lambda items: items
+            ),
+        ):
+            debug = pipe.debug_full_frame(frame)
+
+        self.assertEqual(debug["mode"], "full")
+        self.assertEqual(len(debug["candidates"]), 1)
+        self.assertTrue(debug["candidates"][0]["area_ok"])
 
 
 if __name__ == "__main__":

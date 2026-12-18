@@ -26,6 +26,17 @@ HUB_URL = "http://127.0.0.1:8080"
 empty_pose = snapshot.empty_pose
 
 
+def _validate_detection_modes(parser, args):
+    if not args.roi_detection and (
+        args.previous_with_roi or args.geometric_detection
+    ):
+        parser.error("--roi-detection is required for ROI detection modes")
+    if args.roi_detection and args.previous_with_roi == args.geometric_detection:
+        parser.error(
+            "--roi-detection requires exactly one of --previous-with-roi or --geometric-detection"
+        )
+
+
 class VisionProcessor:
     def __init__(
         self,
@@ -37,6 +48,11 @@ class VisionProcessor:
         state_path=None,
         debug_frames=None,
         debug_width=None,
+        roi_detection=False,
+        previous_with_roi=False,
+        geometric_detection=False,
+        marker_size_ratio=1.8,
+        debug_roi=False,
     ):
         self.area_width = float(area_width)
         self.area_height = float(area_height)
@@ -46,6 +62,11 @@ class VisionProcessor:
         self.state_path = Path(state_path) if state_path else STATE_PATH
         self.debug_frames = Path(debug_frames) if debug_frames else None
         self.debug_width = int(debug_width) if debug_width else None
+        self.roi_detection = bool(roi_detection)
+        self.previous_with_roi = bool(previous_with_roi)
+        self.geometric_detection = bool(geometric_detection)
+        self.marker_size_ratio = float(marker_size_ratio)
+        self.debug_roi = bool(debug_roi)
         self.reader = state_store.StateReader(self.state_path)
         self.process = None
         self.pid = None
@@ -101,6 +122,11 @@ class VisionProcessor:
             "resolution": list(self.resolution) if self.resolution else None,
             "fps": self.fps,
             "area": [self.area_width, self.area_height],
+            "roi_detection": self.roi_detection,
+            "previous_with_roi": self.previous_with_roi,
+            "geometric_detection": self.geometric_detection,
+            "marker_size_ratio": self.marker_size_ratio,
+            "debug_roi": self.debug_roi,
             "cameras": self.camera_options(),
             "pose": pose,
             "error": self.error or error,
@@ -127,8 +153,6 @@ class VisionProcessor:
             "json",
             "--source",
             "mjpeg",
-            "--policy",
-            "fixed",
             "--hub-url",
             HUB_URL,
             "--camera-id",
@@ -137,10 +161,8 @@ class VisionProcessor:
             f"{chosen[0]}x{chosen[1]}",
             "--fps",
             f"{fps:g}",
-            "--marker-width",
-            f"{self.area_width:g}",
-            "--marker-height",
-            f"{self.area_height:g}",
+            "--marker-area",
+            f"{self.area_width:g}x{self.area_height:g}",
             "--output",
             str(self.state_path),
         ]
@@ -148,6 +170,15 @@ class VisionProcessor:
             command += ["--debug-frames", str(self.debug_frames)]
             if self.debug_width:
                 command += ["--debug-width", str(self.debug_width)]
+        if self.roi_detection:
+            command += ["--roi-detection"]
+            if self.previous_with_roi:
+                command += ["--previous-with-roi"]
+            if self.geometric_detection:
+                command += ["--geometric-detection"]
+        command += ["--marker-size-ratio", f"{self.marker_size_ratio:g}"]
+        if self.debug_roi:
+            command += ["--debug-roi"]
         self.process = subprocess.Popen(
             command,
             stdout=subprocess.DEVNULL,
@@ -249,8 +280,14 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=5000)
     parser.add_argument("--debug-frames")
     parser.add_argument("--debug-width", type=int, default=640)
+    parser.add_argument("--roi-detection", action="store_true")
+    parser.add_argument("--previous-with-roi", action="store_true")
+    parser.add_argument("--geometric-detection", action="store_true")
+    parser.add_argument("--marker-size-ratio", type=float, default=1.8)
+    parser.add_argument("--debug-roi", action="store_true")
     argv_config.add_arguments(parser)
     args = parser.parse_args(argv)
+    _validate_detection_modes(parser, args)
     discovery.use_static_url(HUB_URL)
     try:
         config = argv_config.resolve(sys.argv[1:] if argv is None else argv, args)
@@ -265,6 +302,11 @@ def main(argv=None):
         resolution=config["resolution"],
         debug_frames=args.debug_frames,
         debug_width=args.debug_width,
+        roi_detection=args.roi_detection,
+        previous_with_roi=args.previous_with_roi,
+        geometric_detection=args.geometric_detection,
+        marker_size_ratio=args.marker_size_ratio,
+        debug_roi=args.debug_roi,
     )
     processor.cameras = config["cameras"]
 

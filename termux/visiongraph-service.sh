@@ -17,6 +17,11 @@ load_config() {
     PORT=5000
     DEBUG_FRAMES=0
     DEBUG_WIDTH=640
+    ROI_DETECTION=0
+    PREVIOUS_WITH_ROI=0
+    GEOMETRIC_DETECTION=0
+    MARKER_SIZE_RATIO=1.8
+    ROI_DEBUG=0
     if [ -f "$CONFIG_FILE" ]; then
         . "$CONFIG_FILE"
     fi
@@ -56,6 +61,19 @@ start_viewer() {
     extra_args="--camera-id $CAMERA_ID --res $RES --fps $FPS"
     if [ "${DEBUG_FRAMES:-0}" != "0" ]; then
         extra_args="$extra_args --debug-frames $CONFIG_DIR/debug.jpg --debug-width $DEBUG_WIDTH"
+    fi
+    if [ "${ROI_DETECTION:-0}" != "0" ]; then
+        extra_args="$extra_args --roi-detection"
+        if [ "${PREVIOUS_WITH_ROI:-0}" != "0" ]; then
+            extra_args="$extra_args --previous-with-roi"
+        fi
+        if [ "${GEOMETRIC_DETECTION:-0}" != "0" ]; then
+            extra_args="$extra_args --geometric-detection"
+        fi
+    fi
+    extra_args="$extra_args --marker-size-ratio ${MARKER_SIZE_RATIO:-1.8}"
+    if [ "${ROI_DEBUG:-0}" != "0" ]; then
+        extra_args="$extra_args --debug-roi"
     fi
     setsid python3 termux_web.py --width "$WIDTH" --height "$HEIGHT" $extra_args --host "$HOST" --port "$PORT" >>"$LOG_FILE" 2>&1 < /dev/null &
     pid=$!

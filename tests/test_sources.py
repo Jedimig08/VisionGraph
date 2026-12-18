@@ -89,3 +89,82 @@ class MjpegSourceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def write_test_video(path, size=(64, 48), fps=15.0, frames=4):
+    writer = cv2.VideoWriter(
+        str(path),
+        cv2.VideoWriter_fourcc(*"MJPG"),
+        float(fps),
+        size,
+    )
+    if not writer.isOpened():
+        raise RuntimeError("could not open MJPG test writer")
+    try:
+        for index in range(frames):
+            frame = np.full((size[1], size[0], 3), index * 30, dtype=np.uint8)
+            writer.write(frame)
+    finally:
+        writer.release()
+
+
+class VideoFileSourceTests(unittest.TestCase):
+    def test_reads_frames_with_deterministic_time_and_native_metadata(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "clip.avi"
+            write_test_video(path, size=(64, 48), fps=15.0, frames=4)
+            source = sources.VideoFileSource(path)
+            first = source.read()
+            self.assertEqual(first.shape, (48, 64, 3))
+            self.assertEqual((source.width, source.height), (64, 48))
+            self.assertAlmostEqual(source.fps, 15.0, places=1)
+            self.assertAlmostEqual(source.time, 0.0)
+            self.assertEqual(source.frame_count, 4)
+            self.assertTrue(source.is_video)
+
+            second = source.read()
+            self.assertIsNotNone(second)
+            self.assertAlmostEqual(source.time, 1.0 / source.fps, places=5)
+            source.reopen()
+            self.assertIsNotNone(source.read())
+            self.assertAlmostEqual(source.time, 0.0)
+            source.close()
+            self.assertIsNone(source.read())
+
+    def test_loop_wraps_back_to_first_frame(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "clip.avi"
+            write_test_video(path, size=(32, 32), fps=10.0, frames=2)
+            source = sources.VideoFileSource(path, loop=True)
+            frames = [source.read() for _ in range(5)]
+            self.assertTrue(all(frame is not None for frame in frames))
+            self.assertAlmostEqual(source.time, 4.0 / source.fps, places=5)
+            source.close()
+
+
+class DownscaleSourceTests(unittest.TestCase):
+    def test_downscales_frames_and_forwards_time_and_fps(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "clip.avi"
+            write_test_video(path, size=(64, 48), fps=10.0, frames=2)
+            video = sources.VideoFileSource(path)
+            source = sources.DownscaleSource(video, (32, 24), fit="crop")
+            self.assertAlmostEqual(source.fps, video.fps, places=1)
+            frame = source.read()
+            self.assertEqual(frame.shape, (24, 32, 3))
+            self.assertAlmostEqual(source.time, 0.0)
+            self.assertGreaterEqual(source.last_resize_seconds, 0.0)
+            second = source.read()
+            self.assertEqual(second.shape, (24, 32, 3))
+            self.assertAlmostEqual(source.time, 1.0 / source.fps, places=5)
+            self.assertIsNone(source.read())
+            source.close()

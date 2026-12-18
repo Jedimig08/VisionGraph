@@ -216,3 +216,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local camera recordings for video tests and benchmarks (never commit)
+videos/
+*.avi
+*.mp4
+*.mov
+*.mkv
+*.m4v

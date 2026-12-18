@@ -77,7 +77,13 @@ class ArgvConfigTests(unittest.TestCase):
     def test_marker_area_flags_are_required_when_requested(self):
         with self.assertRaises(argv_config.ConfigError) as caught:
             self.resolve(self.args(), require_marker_area=True)
-        self.assertIn("--marker-width", str(caught.exception))
+        self.assertIn("--marker-area", str(caught.exception))
+        config = self.resolve(
+            self.args(marker_area="600x400"), require_marker_area=True
+        )
+        self.assertEqual((config["marker_width"], config["marker_height"]), (600.0, 400.0))
+
+    def test_legacy_marker_width_height_flags_still_work(self):
         config = self.resolve(
             self.args(marker_width=600, marker_height=400), require_marker_area=True
         )
@@ -85,7 +91,7 @@ class ArgvConfigTests(unittest.TestCase):
 
     def test_limit_scales_and_raw_bounds(self):
         config = self.resolve(
-            self.args(marker_width=600, marker_height=400, limit_scale=2, warning_scale=1.8),
+            self.args(marker_area="600x400", limit_scale=2, warning_scale=1.8),
             require_marker_area=True,
             require_limit=True,
             limit_path=Path("/does/not/exist.json"),
@@ -93,8 +99,7 @@ class ArgvConfigTests(unittest.TestCase):
         self.assertEqual(config["area"].bounds, (-300.0, -200.0, 900.0, 600.0))
 
         raw = self.args(
-            marker_width=600,
-            marker_height=400,
+            marker_area="600x400",
             xmin_mm=0,
             ymin_mm=0,
             xmax_mm=600,
@@ -116,7 +121,7 @@ class ArgvConfigTests(unittest.TestCase):
             area = limit_area.LimitArea(0, 0, 600, 400, 10)
             limit_area.save(area, path)
             config = self.resolve(
-                self.args(marker_width=600, marker_height=400),
+                self.args(marker_area="600x400"),
                 require_marker_area=True,
                 require_limit=True,
                 limit_path=path,
@@ -127,7 +132,7 @@ class ArgvConfigTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             with self.assertRaises(argv_config.ConfigError) as caught:
                 self.resolve(
-                    self.args(marker_width=600, marker_height=400),
+                    self.args(marker_area="600x400"),
                     require_marker_area=True,
                     require_limit=True,
                     limit_path=Path(directory) / "none.json",

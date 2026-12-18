@@ -8,6 +8,8 @@ import time
 import cv2
 import numpy as np
 
+import subpixel_refiner
+
 
 EXPECTED_MARKER_IDS = (0, 1, 2, 3, 4)
 CALIBRATION_CORNER_IDS = (0, 1, 3, 2)
@@ -36,6 +38,37 @@ class DetectionConfig:
             or not 0.0 <= float(self.min_compactness) <= 1.0
         ):
             raise ValueError("Minimum compactness must be between 0 and 1")
+
+
+@dataclass(frozen=True)
+class RoiConfig:
+    enabled: bool = False
+    previous_with_roi: bool = False
+    geometric_detection: bool = False
+    corner_box_px: int = 140
+    carriage_box_px: int = 180
+    search_radius_px: float = 3.0
+    max_corner_shift_px: float = 4.0
+    min_area_ratio: float = 0.5
+    max_area_ratio: float = 2.0
+    marker_size_ratio: float = 1.8
+
+    def __post_init__(self):
+        if int(self.corner_box_px) < 20 or int(self.carriage_box_px) < 20:
+            raise ValueError("ROI box sizes must be at least 20 pixels")
+        if float(self.min_area_ratio) <= 0 or float(self.max_area_ratio) < float(self.min_area_ratio):
+            raise ValueError("ROI area ratio bounds are invalid")
+        if (
+            not math.isfinite(float(self.marker_size_ratio))
+            or float(self.marker_size_ratio) <= 0
+        ):
+            raise ValueError("Marker size ratio must be positive and finite")
+        if bool(self.previous_with_roi) and bool(self.geometric_detection):
+            raise ValueError("Choose either previous-with-ROI or geometric detection")
+        if bool(self.enabled) and not (
+            bool(self.previous_with_roi) or bool(self.geometric_detection)
+        ):
+            object.__setattr__(self, "geometric_detection", True)
 
 
 def output_size_for_area(width, height, long_edge=1000):
@@ -193,6 +226,231 @@ def _candidate_compactness(corners, cv2_module):
     return 4.0 * math.pi * area / (perimeter * perimeter)
 
 
+def _box_for_points(points, box_px, frame_shape):
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    h, w = frame_shape[:2]
+    centre = pts.mean(axis=0)
+    half = float(box_px) / 2.0
+    x0 = int(round(centre[0] - half))
+    y0 = int(round(centre[1] - half))
+    x1 = int(round(centre[0] + half))
+    y1 = int(round(centre[1] + half))
+    x0 = max(0, min(x0, w - 2))
+    y0 = max(0, min(y0, h - 2))
+    x1 = max(x0 + 2, min(x1, w))
+    y1 = max(y0 + 2, min(y1, h))
+    return (x0, y0, x1 - x0, y1 - y0)
+
+
+def find_marker_squares(frame, min_area=400.0, max_area=None, confirm=True):
+    """Find dark quadrilateral marker candidates in a full frame."""
+    gray = frame if len(np.asarray(frame).shape) == 2 else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    gray = np.asarray(gray, dtype=np.uint8)
+    blur = cv2.GaussianBlur(gray, (5, 5), 0)
+    _, binary = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    contours, _ = cv2.findContours(binary, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    candidates = []
+    for contour in contours:
+        area = abs(float(cv2.contourArea(contour)))
+        if area < min_area:
+            continue
+        if max_area is not None and area > max_area:
+            continue
+        perimeter = float(cv2.arcLength(contour, True))
+        if perimeter <= 0.0:
+            continue
+        approx = cv2.approxPolyDP(contour, 0.02 * perimeter, True)
+        if len(approx) != 4 or not cv2.isContourConvex(approx):
+            continue
+        corners = subpixel_refiner._order_corners(approx.reshape(4, 2).astype(np.float64))
+        compactness = _candidate_compactness(corners, cv2)
+        if compactness < 0.45:
+            continue
+        candidate = {
+            "corners": corners,
+            "center": corners.mean(axis=0),
+            "area": area,
+            "compactness": compactness,
+            "confirmed": True,
+            "border_median": 0.0,
+            "inner_median": 0.0,
+            "contrast": 0.0,
+            "reason": "",
+        }
+        if confirm:
+            measured = subpixel_refiner.confirm_black_white_marker(gray, corners)
+            candidate.update(
+                {
+                    "confirmed": bool(measured.confirmed),
+                    "border_median": float(measured.border_median),
+                    "inner_median": float(measured.inner_median),
+                    "contrast": float(measured.contrast),
+                    "reason": measured.reason,
+                }
+            )
+        candidates.append(candidate)
+    return candidates
+
+
+def _confirmed_candidates(candidates):
+    return [candidate for candidate in candidates if candidate.get("confirmed", True)]
+
+
+def _cluster_by_area(candidates, ratio=1.8):
+    candidates = _confirmed_candidates(candidates)
+    if not candidates:
+        return []
+    areas = np.asarray([c["area"] for c in candidates], dtype=np.float64)
+    median = float(np.median(areas))
+    clustered = [c for c in candidates if c["area"] <= median * ratio and c["area"] >= median / ratio]
+    if len(clustered) < 5 and len(candidates) >= 5:
+        ordered = sorted(candidates, key=lambda c: abs(c["area"] - median))
+        clustered = ordered[: max(5, len(clustered))]
+    return clustered
+
+
+def assign_corner_ids_by_position(candidates, frame_shape):
+    if len(candidates) < 4:
+        return {}
+    h, w = frame_shape[:2]
+    targets = {
+        0: np.asarray([0.0, 0.0]),
+        1: np.asarray([float(w), 0.0]),
+        3: np.asarray([float(w), float(h)]),
+        2: np.asarray([0.0, float(h)]),
+    }
+    remaining = list(candidates)
+    assigned = {}
+    for marker_id, target in targets.items():
+        best_index = min(
+            range(len(remaining)),
+            key=lambda index: float(
+                np.linalg.norm(remaining[index]["center"] - target)
+            ),
+        )
+        assigned[marker_id] = remaining.pop(best_index)
+    return assigned
+
+
+def _inside_quad(point, candidates):
+    polygon = np.asarray(
+        [candidates[marker_id]["center"] for marker_id in (0, 1, 3, 2)],
+        dtype=np.float32,
+    ).reshape(-1, 1, 2)
+    return cv2.pointPolygonTest(polygon, (float(point[0]), float(point[1])), False) >= 0.0
+
+
+def select_geometric_candidates(candidates, frame_shape, ratio=1.8):
+    confirmed = _confirmed_candidates(candidates)
+    corners = assign_corner_ids_by_position(confirmed, frame_shape)
+    if not corners:
+        return {}, None, []
+
+    reference = max(
+        corners.values(),
+        key=lambda candidate: (
+            float(candidate.get("compactness", 0.0)),
+            float(candidate.get("contrast", 0.0)),
+        ),
+    )
+    reference_area = float(reference["area"])
+    accepted = {}
+    rejected = set()
+    for marker_id, candidate in corners.items():
+        area = float(candidate["area"])
+        if area <= reference_area * float(ratio) and area >= reference_area / float(ratio):
+            accepted[marker_id] = candidate
+        else:
+            rejected.add(id(candidate))
+
+    if len(accepted) == 4:
+        quad_center = np.mean(
+            [accepted[marker_id]["center"] for marker_id in (0, 1, 3, 2)],
+            axis=0,
+        )
+        remaining = [
+            candidate
+            for candidate in confirmed
+            if id(candidate) not in {id(item) for item in accepted.values()}
+            and id(candidate) not in rejected
+        ]
+        inside = [
+            candidate for candidate in remaining if _inside_quad(candidate["center"], accepted)
+        ]
+        pool = inside or remaining
+        if pool:
+            carriage = min(
+                pool,
+                key=lambda candidate: float(
+                    np.linalg.norm(candidate["center"] - quad_center)
+                ),
+            )
+            accepted[4] = carriage
+
+    selected_ids = {id(item) for item in accepted.values()}
+    for candidate in confirmed:
+        if id(candidate) in selected_ids:
+            continue
+        area = float(candidate["area"])
+        if area > reference_area * float(ratio) or area < reference_area / float(ratio):
+            rejected.add(id(candidate))
+    return accepted, reference_area, list(rejected)
+
+
+def assign_marker_ids_by_position(candidates, frame_shape):
+    """Assign corner/carriage IDs using relative image positions.
+
+    Returns dict marker_id -> candidate.
+    """
+    if len(candidates) < 5:
+        return {}
+    assigned = assign_corner_ids_by_position(candidates, frame_shape)
+    if not assigned:
+        return {}
+    quad_center = np.mean(
+        [assigned[marker_id]["center"] for marker_id in (0, 1, 3, 2)],
+        axis=0,
+    )
+    remaining = [
+        candidate
+        for candidate in candidates
+        if id(candidate) not in {id(item) for item in assigned.values()}
+    ]
+    inside = [
+        candidate for candidate in remaining if _inside_quad(candidate["center"], assigned)
+    ]
+    pool = inside or remaining
+    if not pool:
+        return {}
+    assigned[4] = min(
+        pool,
+        key=lambda candidate: float(
+            np.linalg.norm(candidate["center"] - quad_center)
+        ),
+    )
+    return assigned
+
+
+def carriage_prior_from_corner_priors(priors, box_px=180):
+    corners = []
+    for marker_id in (0, 1, 3, 2):
+        prior = np.asarray(priors.get(marker_id), dtype=np.float64).reshape(-1, 2)
+        if prior.shape != (4, 2) or not np.isfinite(prior).all():
+            return None
+        corners.append(prior)
+    center = np.concatenate(corners, axis=0).mean(axis=0)
+    half = float(box_px) / 2.0
+    return np.asarray(
+        [
+            [center[0] - half, center[1] - half],
+            [center[0] + half, center[1] - half],
+            [center[0] + half, center[1] + half],
+            [center[0] - half, center[1] + half],
+        ],
+        dtype=np.float64,
+    )
+
+
 def choose_detection_candidates(candidates, cv2_module, config=None):
     """Pick the most plausible corners per ID instead of the largest contour.
 
@@ -239,10 +497,18 @@ def choose_detection_candidates(candidates, cv2_module, config=None):
 class ArucoMarkerDetector:
     """Try progressively enhanced images until all expected IDs are found."""
 
-    def __init__(self, cv2_module=cv2, expected_ids=EXPECTED_MARKER_IDS, config=None):
+    def __init__(
+        self,
+        cv2_module=cv2,
+        expected_ids=EXPECTED_MARKER_IDS,
+        config=None,
+        roi_config=None,
+    ):
         self.cv2 = cv2_module
         self.expected_ids = set(expected_ids)
         self.config = DetectionConfig() if config is None else config
+        self.roi_config = RoiConfig() if roi_config is None else roi_config
+        self.last_roi_debug = None
         self.dictionary = cv2_module.aruco.getPredefinedDictionary(
             cv2_module.aruco.DICT_4X4_50
         )
@@ -281,7 +547,253 @@ class ArucoMarkerDetector:
         points = np.asarray(corners, dtype=np.float32).reshape(-1, 2)
         return abs(float(self.cv2.contourArea(points)))
 
-    def detect(self, frame):
+    def detect(self, frame, priors=None):
+        roi_config = getattr(self, "roi_config", RoiConfig())
+        self.last_roi_debug = None
+        if roi_config.enabled:
+            if not priors:
+                self.last_roi_debug = {
+                    "mode": "geometric-roi" if roi_config.geometric_detection else "previous-roi",
+                    "status": "ROI waiting for priors",
+                    "priors": {},
+                    "boxes": {},
+                    "refinements": {},
+                    "confirmations": {},
+                    "size_ok": {},
+                    "candidates": [],
+                }
+                return [], None, 0
+            if roi_config.previous_with_roi:
+                detections, missing = self._detect_previous_in_priors(
+                    frame, priors, roi_config
+                )
+            else:
+                detections, missing = self._detect_with_priors(
+                    frame, priors, roi_config
+                )
+            ids = np.asarray(sorted(detections), dtype=np.int32).reshape(-1, 1)
+            corners = [detections[int(marker_id)] for marker_id in ids.reshape(-1)]
+            return corners, ids if ids.size else None, len(missing)
+        return self._detect_aruco(frame)
+
+    def _detect_with_priors(self, frame, priors, roi_config=None):
+        roi_config = self.roi_config if roi_config is None else roi_config
+        gray = frame if len(np.asarray(frame).shape) == 2 else self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2GRAY)
+        detections = {}
+        missing = []
+        debug = {
+            "mode": "geometric-roi",
+            "status": "",
+            "priors": {},
+            "boxes": {},
+            "refinements": {},
+            "confirmations": {},
+            "size_ok": {},
+            "reference_area": None,
+            "candidates": [],
+        }
+        refiner_cfg = subpixel_refiner.scaled_config(
+            search_radius_px=roi_config.search_radius_px,
+            max_corner_shift_px=roi_config.max_corner_shift_px,
+            base_resolution=960,
+            target_resolution=max(frame.shape[:2]),
+        )
+        for marker_id, prior in priors.items():
+            marker_id = int(marker_id)
+            prior = np.asarray(prior, dtype=np.float64).reshape(-1, 2)
+            debug["priors"][marker_id] = prior.copy()
+            box_px = (
+                roi_config.carriage_box_px
+                if marker_id == 4
+                else roi_config.corner_box_px
+            )
+            box = _box_for_points(prior, box_px, frame.shape)
+            debug["boxes"][marker_id] = box
+            result = subpixel_refiner.locate_square_in_box(
+                gray, box, approx_corners=prior, config=refiner_cfg
+            )
+            refinement = {
+                "success": bool(result.success and result.corners is not None),
+                "reason": getattr(result, "reason", ""),
+                "corners": prior.copy(),
+            }
+            if result.corners is not None:
+                refinement["corners"] = np.asarray(result.corners, dtype=np.float64).reshape(-1, 2).copy()
+            debug["refinements"][marker_id] = refinement
+            if not refinement["success"]:
+                missing.append(marker_id)
+                continue
+            corners = refinement["corners"]
+            if marker_id == 4 and roi_config.geometric_detection:
+                debug["confirmations"][marker_id] = {
+                    "confirmed": True,
+                    "reason": "ArUco carriage seed",
+                    "contrast": 0.0,
+                    "border_median": 0.0,
+                    "inner_median": 0.0,
+                }
+            else:
+                measured = subpixel_refiner.confirm_black_white_marker(gray, corners)
+                debug["confirmations"][marker_id] = {
+                    "confirmed": bool(measured.confirmed),
+                    "reason": measured.reason,
+                    "contrast": float(measured.contrast),
+                    "border_median": float(measured.border_median),
+                    "inner_median": float(measured.inner_median),
+                }
+                if not measured.confirmed:
+                    refinement["success"] = False
+                    refinement["reason"] = measured.reason
+                    missing.append(marker_id)
+                    continue
+            area = abs(float(self.cv2.contourArea(corners.astype(np.float32))))
+            prior_area = abs(float(self.cv2.contourArea(prior.astype(np.float32))))
+            if prior_area > 0:
+                ratio = area / prior_area
+                if ratio < roi_config.min_area_ratio or ratio > roi_config.max_area_ratio:
+                    refinement["success"] = False
+                    refinement["reason"] = f"area ratio {ratio:.2f}"
+                    missing.append(marker_id)
+                    continue
+            detections[marker_id] = corners.reshape(1, 4, 2).astype(np.float32)
+            debug["candidates"].append(
+                {
+                    "corners": corners.copy(),
+                    "center": corners.mean(axis=0),
+                    "area": area,
+                    "assigned_id": marker_id,
+                    "confirmed": True,
+                    "contrast": float(debug["confirmations"][marker_id]["contrast"]),
+                    "border_median": float(
+                        debug["confirmations"][marker_id]["border_median"]
+                    ),
+                    "inner_median": float(
+                        debug["confirmations"][marker_id]["inner_median"]
+                    ),
+                    "reason": debug["confirmations"][marker_id]["reason"],
+                    "area_ok": True,
+                }
+            )
+
+        corner_detections = {
+            marker_id: corners
+            for marker_id, corners in detections.items()
+            if marker_id in CALIBRATION_CORNER_IDS
+        }
+        if corner_detections:
+            reference_area = max(
+                abs(float(self.cv2.contourArea(corners.reshape(4, 2).astype(np.float32))))
+                for corners in corner_detections.values()
+            )
+            debug["reference_area"] = reference_area
+            for marker_id, corners in list(corner_detections.items()):
+                area = abs(float(self.cv2.contourArea(corners.reshape(4, 2).astype(np.float32))))
+                ratio_ok = (
+                    area <= reference_area * float(roi_config.marker_size_ratio)
+                    and area >= reference_area / float(roi_config.marker_size_ratio)
+                )
+                debug["size_ok"][marker_id] = ratio_ok
+                entry = next(
+                    (
+                        item
+                        for item in debug["candidates"]
+                        if int(item.get("assigned_id", -1)) == marker_id
+                    ),
+                    None,
+                )
+                if entry is not None:
+                    entry["area_ok"] = ratio_ok
+                if not ratio_ok:
+                    detections.pop(marker_id, None)
+                    if marker_id not in missing:
+                        missing.append(marker_id)
+                    refinement = debug["refinements"].get(marker_id)
+                    if refinement is not None:
+                        refinement["success"] = False
+                        refinement["reason"] = "reference size mismatch"
+
+        debug["status"] = f"geometric ROI: {len(detections)}/{len(priors)} found"
+        self.last_roi_debug = debug
+        return detections, missing
+
+    def _detect_previous_in_priors(self, frame, priors, roi_config=None):
+        roi_config = self.roi_config if roi_config is None else roi_config
+        frame_array = np.asarray(frame)
+        detections = {}
+        missing = []
+        debug = {
+            "mode": "previous-roi",
+            "status": "",
+            "priors": {},
+            "boxes": {},
+            "refinements": {},
+            "confirmations": {},
+            "size_ok": {},
+            "candidates": [],
+        }
+        for marker_id, prior in priors.items():
+            marker_id = int(marker_id)
+            prior = np.asarray(prior, dtype=np.float64).reshape(-1, 2)
+            debug["priors"][marker_id] = prior.copy()
+            box_px = (
+                roi_config.carriage_box_px
+                if marker_id == 4
+                else roi_config.corner_box_px
+            )
+            box = _box_for_points(prior, box_px, frame.shape)
+            debug["boxes"][marker_id] = box
+            x, y, width, height = box
+            crop = frame_array[y:y + height, x:x + width]
+            refinement = {"success": False, "reason": "marker id not found", "corners": prior.copy()}
+            if crop.size == 0:
+                refinement["reason"] = "invalid ROI crop"
+                debug["refinements"][marker_id] = refinement
+                missing.append(marker_id)
+                continue
+            crop_for_detection = crop
+            if crop.ndim == 2:
+                crop_for_detection = self.cv2.cvtColor(crop, self.cv2.COLOR_GRAY2BGR)
+            crop_corners, crop_ids, _rejected = self._detect_aruco(crop_for_detection)
+            if crop_ids is not None:
+                for candidate_corners, candidate_id in zip(
+                    crop_corners, np.asarray(crop_ids).reshape(-1)
+                ):
+                    if int(candidate_id) != marker_id:
+                        continue
+                    corners = (
+                        np.asarray(candidate_corners, dtype=np.float64).reshape(4, 2)
+                        + np.asarray([x, y], dtype=np.float64)
+                    )
+                    area = abs(float(self.cv2.contourArea(corners.astype(np.float32))))
+                    refinement = {
+                        "success": True,
+                        "reason": "",
+                        "corners": corners.copy(),
+                    }
+                    detections[marker_id] = corners.reshape(1, 4, 2).astype(np.float32)
+                    debug["candidates"].append(
+                        {
+                            "corners": corners.copy(),
+                            "center": corners.mean(axis=0),
+                            "area": area,
+                            "assigned_id": marker_id,
+                            "confirmed": True,
+                            "contrast": 0.0,
+                            "border_median": 0.0,
+                            "inner_median": 0.0,
+                            "reason": "",
+                            "area_ok": True,
+                        }
+                    )
+                    break
+            debug["refinements"][marker_id] = refinement
+            if not refinement["success"]:
+                missing.append(marker_id)
+        debug["status"] = f"previous ROI: {len(detections)}/{len(priors)} found"
+        self.last_roi_debug = debug
+        return detections, missing
+
+    def _detect_aruco(self, frame):
         candidates = {}
         rejected = []
         seen_rejected = []
@@ -312,6 +824,17 @@ class ArucoMarkerDetector:
         ids = np.asarray(sorted(detections), dtype=np.int32).reshape(-1, 1)
         detected_corners = [detections[int(marker_id)] for marker_id in ids.reshape(-1)]
         return detected_corners, ids if ids.size else None, len(rejected)
+
+    def detect_seed_carriage(self, frame):
+        corners, ids, _rejected = self._detect_aruco(frame)
+        if ids is None:
+            return None
+        for candidate, marker_id in zip(
+            corners, np.asarray(ids).reshape(-1)
+        ):
+            if int(marker_id) == 4:
+                return np.asarray(candidate, dtype=np.float64).reshape(4, 2).copy()
+        return None
 
     def _same_region(self, first, second):
         first_box = self.cv2.boundingRect(first)
@@ -430,6 +953,7 @@ class MarkerTracker:
             marker_id: deque(maxlen=observation_window)
             for marker_id in self.calibration_ids
         }
+        self.calibration_candidates = {}
         self.calibration = None
         self.calibration_sources = None
         self.calibration_output_size = output_size
@@ -549,24 +1073,115 @@ class MarkerTracker:
         )
         return np.median(inlier_corners, axis=0)
 
+    def _reset_calibration_candidate(self, marker_id):
+        self.calibration_candidates.pop(marker_id, None)
+        self.observations[marker_id].clear()
+        self.corner_observations[marker_id].clear()
+        self.memory.pop(marker_id, None)
+        self.tracks[marker_id] = None
+
+    def calibration_candidate_summary(self):
+        return {
+            int(marker_id): {
+                "stable": bool(candidate["stable"]),
+                "center": np.asarray(candidate["center"], dtype=np.float32).copy(),
+                "last_seen": float(candidate["last_seen"]),
+            }
+            for marker_id, candidate in self.calibration_candidates.items()
+        }
+
+    def _update_calibration_candidates(self, live, live_corners, frame_shape, now):
+        diagonal = math.hypot(frame_shape[1], frame_shape[0])
+        consistency_radius = max(6.0, diagonal * 0.005)
+        movement_threshold = max(12.0, diagonal * 0.02)
+        for marker_id in self.calibration_ids:
+            if marker_id not in live or marker_id not in live_corners:
+                continue
+            center = np.asarray(live[marker_id], dtype=np.float32).reshape(2).copy()
+            corners = (
+                np.asarray(live_corners[marker_id], dtype=np.float32)
+                .reshape(-1, 2)
+                .copy()
+            )
+            candidate = self.calibration_candidates.get(marker_id)
+            if candidate is not None:
+                distance = float(
+                    np.linalg.norm(
+                        center - np.asarray(candidate["center"], dtype=np.float32)
+                    )
+                )
+                if distance > movement_threshold:
+                    self._reset_calibration_candidate(marker_id)
+                    candidate = None
+            if candidate is None:
+                candidate = {
+                    "center": center.copy(),
+                    "corners": corners.copy(),
+                    "samples": [],
+                    "stable": False,
+                    "last_seen": now,
+                }
+                self.calibration_candidates[marker_id] = candidate
+            candidate["samples"].append((center, corners))
+            if len(candidate["samples"]) > self.observation_window:
+                candidate["samples"].pop(0)
+            candidate["last_seen"] = now
+            positions = np.asarray(
+                [sample_center for sample_center, _ in candidate["samples"]],
+                dtype=np.float32,
+            )
+            median = np.median(positions, axis=0)
+            inlier_indices = np.flatnonzero(
+                np.linalg.norm(positions - median, axis=1) <= consistency_radius
+            )
+            if len(inlier_indices) >= self.minimum_observations:
+                inlier_centers = positions[inlier_indices]
+                inlier_corners = np.asarray(
+                    [candidate["samples"][index][1] for index in inlier_indices],
+                    dtype=np.float32,
+                )
+                candidate["center"] = np.median(inlier_centers, axis=0).astype(np.float32)
+                candidate["corners"] = np.median(inlier_corners, axis=0).astype(np.float32)
+                candidate["samples"] = [
+                    candidate["samples"][index] for index in inlier_indices
+                ]
+                candidate["stable"] = True
+
     def _make_calibration(self, frame_shape):
         if self.calibration_confirmed:
             return
         diagonal = math.hypot(frame_shape[1], frame_shape[0])
         consistency_radius = max(6.0, diagonal * 0.005)
-        positions = {
-            marker_id: self._stable_position(marker_id, consistency_radius)
+        persistent = {
+            marker_id: self.calibration_candidates.get(marker_id)
             for marker_id in self.corner_ids
         }
-        if any(position is None for position in positions.values()):
-            return
+        if all(
+            candidate is not None and candidate["stable"]
+            for candidate in persistent.values()
+        ):
+            positions = {
+                marker_id: candidate["center"]
+                for marker_id, candidate in persistent.items()
+            }
+            marker_corners = {
+                marker_id: candidate["corners"]
+                for marker_id, candidate in persistent.items()
+            }
+        else:
+            positions = {
+                marker_id: self._stable_position(marker_id, consistency_radius)
+                for marker_id in self.corner_ids
+            }
+            if any(position is None for position in positions.values()):
+                return
 
-        marker_corners = {
-            marker_id: self._stable_corners(marker_id, consistency_radius)
-            for marker_id in self.corner_ids
-        }
-        if any(corners is None for corners in marker_corners.values()):
-            return
+            marker_corners = {
+                marker_id: self._stable_corners(marker_id, consistency_radius)
+                for marker_id in self.corner_ids
+            }
+            if any(corners is None for corners in marker_corners.values()):
+                return
 
         surface_center = np.mean(
             [positions[marker_id] for marker_id in self.corner_ids],
@@ -621,9 +1236,10 @@ class MarkerTracker:
                 distance = np.linalg.norm(
                     center - self.calibration_sources[marker_id]
                 )
-                self.movement_samples[marker_id].append(
-                    distance > movement_threshold
-                )
+                moved_now = bool(distance > movement_threshold)
+                if moved_now:
+                    self._reset_calibration_candidate(marker_id)
+                self.movement_samples[marker_id].append(moved_now)
             if (
                 sum(self.movement_samples[marker_id])
                 >= self.minimum_observations
@@ -770,6 +1386,7 @@ class MarkerTracker:
         moved = False
         if self.calibration is not None:
             moved = self._invalidate_if_moved(live, live_corners, frame_shape)
+        self._update_calibration_candidates(live, live_corners, frame_shape, now)
         if self.calibration is None and not moved:
             self._make_calibration(frame_shape)
         if moved:

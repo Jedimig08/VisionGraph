@@ -11,6 +11,8 @@ import urllib.request
 import cv2
 import numpy as np
 
+import video_fixtures
+
 STREAM_RETRY_SECONDS = 3.0
 
 
@@ -140,3 +142,144 @@ class MjpegSource:
     def close(self):
         self._closed = True
         self._frames = None
+
+
+class VideoFileSource:
+    """Read frames from a local recording with deterministic video time.
+
+    ``time`` advances by ``1 / fps`` per returned frame regardless of how fast
+    the host can decode, so calibration latching and tracker expiry are
+    reproducible on the PC and the phone.
+    """
+
+    is_video = True
+
+    def __init__(self, path, loop=False, on_error=print):
+        self.path = str(path)
+        self.loop = bool(loop)
+        self.on_error = on_error
+        self._capture = None
+        self._closed = False
+        self._first_frame = None
+        self._frames_read = 0
+        self.width = 0
+        self.height = 0
+        self.fps = 30.0
+        self.frame_count = 0
+        self.time = 0.0
+        self._open()
+
+    def _open(self):
+        capture = cv2.VideoCapture(self.path)
+        if not capture.isOpened():
+            capture.release()
+            raise video_fixtures.VideoFixtureError(
+                f"cannot open video {self.path}"
+            )
+        self._capture = capture
+        self.width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+        self.height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        fps = float(capture.get(cv2.CAP_PROP_FPS))
+        self.fps = fps if fps > 0 and np.isfinite(fps) else 30.0
+        self.frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        self._frames_read = 0
+        self.time = 0.0
+        self._first_frame = None
+        if self.width <= 0 or self.height <= 0:
+            ok, frame = capture.read()
+            if not ok:
+                raise video_fixtures.VideoFixtureError(
+                    f"video {self.path} contains no decodable frames"
+                )
+            self._first_frame = frame
+            self.height, self.width = frame.shape[:2]
+
+    def read(self):
+        if self._closed or self._capture is None:
+            return None
+        if self._first_frame is not None:
+            frame = self._first_frame
+            self._first_frame = None
+        else:
+            ok, frame = self._capture.read()
+            if not ok:
+                if not self.loop:
+                    return None
+                self._capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                ok, frame = self._capture.read()
+                if not ok:
+                    return None
+        self.time = self._frames_read / self.fps
+        self._frames_read += 1
+        return frame
+
+    def reopen(self, path=None):
+        self.close()
+        if path is not None:
+            self.path = str(path)
+        self._closed = False
+        self._open()
+
+    def close(self):
+        self._closed = True
+        if self._capture is not None:
+            self._capture.release()
+            self._capture = None
+
+    def __iter__(self):
+        while not self._closed:
+            frame = self.read()
+            if frame is None:
+                return
+            yield frame
+
+
+class DownscaleSource:
+    """Wrap a video source and resize each frame to a target resolution."""
+
+    is_video = True
+
+    def __init__(self, source, target_size, fit="crop"):
+        self.source = source
+        self.target_size = (int(target_size[0]), int(target_size[1]))
+        self.fit = fit
+        self.width, self.height = self.target_size
+        self.last_resize_seconds = 0.0
+
+    @property
+    def fps(self):
+        return self.source.fps
+
+    @property
+    def time(self):
+        return self.source.time
+
+    @property
+    def frame_count(self):
+        return self.source.frame_count
+
+    def read(self):
+        frame = self.source.read()
+        if frame is None:
+            return None
+        started = time.perf_counter()
+        resized = video_fixtures.resize_frame(
+            frame, self.target_size, fit=self.fit
+        )
+        self.last_resize_seconds = time.perf_counter() - started
+        return resized
+
+    def reopen(self, path=None):
+        if hasattr(self.source, "reopen"):
+            self.source.reopen(path)
+        self.last_resize_seconds = 0.0
+
+    def close(self):
+        self.source.close()
+
+    def __iter__(self):
+        while True:
+            frame = self.read()
+            if frame is None:
+                return
+            yield frame

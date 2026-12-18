@@ -41,9 +41,9 @@ resolution, and FPS come from command-line arguments; discovery uses mDNS unless
 PC window:
 
 ```
-python visiongraph.py --sink render --source mjpeg --policy adaptive \
+python visiongraph.py --sink render --source mjpeg \
   --hub-url http://192.168.1.67:8080 --camera-id 2 --res 640x480 --fps 2 \
-  --marker-width 600 --marker-height 400 --limit-scale 2 --warning-scale 1.8
+  --marker-area 600x400 --limit-scale 2 --warning-scale 1.8
 ```
 
 Press `f` to toggle fullscreen, `c` to confirm a ready calibration and lock it,
@@ -58,12 +58,42 @@ seconds. On the phone the same pipeline runs headless as
 to downscale, default 640) that the phone viewer serves at `/debug/snapshot.jpg`.
 It is off by default.
 
-At startup, supply the marker-area width and height with `--marker-width` and
-`--marker-height`. The marker area is the region bounded by the four corner
-markers; it belongs to calibration and sets the millimetre scale of pose
-estimates. The corrected image preserves its aspect ratio with its longest edge
-scaled to 1000 pixels, and the outward-facing corners of the corner markers
-align exactly with the four corners of the corrected view.
+There are three detection modes:
+
+- Default: previous full-frame detection, unchanged.
+- `--roi-detection --previous-with-roi`: geometry seeds ROI boxes from the four
+  corner markers, with the carriage assumed inside them; previous detection then
+  runs only inside those boxes.
+- `--roi-detection --geometric-detection`: ArUco confirms the middle marker (ID
+  `4`) during bootstrap and its corners seed the carriage ROI. The four corners
+  are found geometrically, then all live detection is geometric inside the ROI
+  boxes. Corner candidates must have a dark border and a light inner square and
+  share a similar size within `--marker-size-ratio` (default `1.8`). The
+  carriage is exempt from that size check and is not re-decoded with ArUco live.
+
+Examples, added to any `visiongraph.py` command:
+
+```
+--roi-detection --geometric-detection --debug-roi
+--roi-detection --previous-with-roi --marker-size-ratio 1.8
+```
+
+Both ROI modes do one full-frame bootstrap before tracking, then never scan the
+full frame again. Geometric mode waits for ArUco to confirm the middle marker
+and seeds the carriage ROI from it. If bootstrap cannot calibrate within 15
+seconds it exits with an error. `--debug-roi` draws candidates, ArUco carriage
+seed, black/white confirmation, size rejects, ROI boxes, and refined corners on
+the debug JPEG and render window.
+On the phone, set `ROI_DETECTION=1`, `PREVIOUS_WITH_ROI=1` or
+`GEOMETRIC_DETECTION=1`, `MARKER_SIZE_RATIO=1.8`, `ROI_DEBUG=1`, and
+`DEBUG_FRAMES=1` in `~/.config/visiongraph/termux_service.conf`.
+
+At startup, supply the marker-area size with `--marker-area WxH` in mm (e.g.
+`600x400`). The marker area is the region bounded by the four corner markers; it
+belongs to calibration and sets the millimetre scale of pose estimates. The
+corrected image preserves its aspect ratio with its longest edge scaled to 1000
+pixels, and the outward-facing corners of the corner markers align exactly with
+the four corners of the corrected view.
 
 The machine's limit area is separate from the marker area and may be smaller or
 larger than it. It is stored at `~/.config/visiongraph/limit_area.json`; when no
@@ -76,6 +106,73 @@ them. Press Enter to accept `2` and `1.8`, or type `a` at the first prompt to
 enter raw minimum/maximum X/Y and per-axis warning margins in millimetres. In
 the calibrated view the marker area is outlined in yellow and the limit area in
 orange. A carriage pose outside either area is flagged on screen.
+
+## Realtime Benchmark
+
+`benchmark.py` measures the real `visiongraph.py --sink json` path against the
+live CommandHub MJPEG stream. It requires an explicit camera and marker area,
+discovers every advertised >=640x480 resolution for that camera at runtime, and
+tests all three detection modes (`previous`, `previous-with-ROI`, `geometric`)
+at 30 FPS. Each run is timed for exactly 10 seconds after calibration.
+
+```
+python benchmark.py --camera-id 2 --marker-area 210x297 \
+  [--hub-url http://127.0.0.1:8080] [--output /sdcard/Download/visiongraph_benchmark.csv]
+```
+
+Rows are appended to the CSV as each run finishes (default
+`/sdcard/Download/visiongraph_benchmark.csv`), and progress, PASS/FAIL lines,
+and a summary are printed with only the standard library. `--calibration-timeout`
+(default 60 seconds) bounds how long a run may spend calibrating before it is
+marked failed and the matrix continues.
+
+## Local Video Fixtures
+
+Recordings let the detection and benchmark checks run without the phone in the
+loop. `record_video.py` records a CommandHub camera at its highest advertised
+resolution (30 s at 30 FPS by default) into the local `videos/` folder:
+
+```
+python record_video.py --camera-id 2 --marker-area 600x400 \
+  [--hub-url http://192.168.1.67:8080] [--seconds 30] [--fps 30] [--res 1280x720]
+```
+
+For each clip it writes a JSON sidecar listing the recorded marker area and
+every advertised resolution plus a plain `camera<id>_resolutions.txt` list.
+`--video-dir` or `VISIONGRAPH_VIDEO_DIR` overrides the default `<repo>/videos/`
+folder. Recordings and sidecars stay local: `videos/` and video extensions are
+gitignored and must not be committed.
+
+Run the untimed detection checks over every clip in the folder, every eligible
+resolution (`>=640x480` and no larger than the recording), and all three
+detection modes. The marker area comes from each clip's sidecar by default;
+`--marker-area` overrides it for every clip:
+
+```
+python video_detection_test.py [--marker-area 600x400] [--modes previous previous-with-ROI geometric]
+```
+
+The checks exit non-zero if calibration is not reached and confirmed, if marker
+`4` or a valid pose is missing on more than `--min-coverage` (default 80%) of
+calibrated live frames, or if a ROI mode scans the full frame again. They assert
+no timing values.
+
+For performance, add `--video` to `benchmark.py`:
+
+```
+python benchmark.py --video [--marker-area 210x297] \
+  [--video-dir videos] [--camera-id 2] [--fit crop|stretch] [--measure-video-seconds 10]
+```
+
+It scans the folder (an absent or empty folder exits with an error), runs every
+clip through every eligible sidecar resolution and detection mode using the
+sidecar marker area (`--marker-area` overrides it), and measures the pipeline in
+wall time over a fixed window of video seconds after calibration. Pipeline
+timestamps advance deterministically with the video frame clock. `--fit crop`
+(default) center-crops to the target aspect ratio before resizing; `--fit
+stretch` resizes without cropping. `visiongraph.py --source video --video PATH
+[--res WxH] [--fit crop|stretch]` replays a single clip using its sidecar marker
+area unless `--marker-area` is supplied.
 
 ## Manual Carriage Control
 

@@ -111,6 +111,62 @@ class MarkerTrackerTests(unittest.TestCase):
         self.assertTrue(np.all(mapped_corners[:, 1] >= -1e-4))
         self.assertTrue(np.all(mapped_corners[:, 1] <= result.output_size[1] - 1 + 1e-4))
 
+    def test_calibrates_when_corners_are_seen_at_different_times(self):
+        output_size = marker_tracking.output_size_for_area(600, 400)
+        tracker = marker_tracking.MarkerTracker(output_size=output_size)
+        schedule = (
+            (0,), (0,), (0,),
+            (1,), (1,), (1,),
+            (3,), (3,), (3,),
+            (2,), (2,), (2,),
+        )
+        result = None
+        for frame_index, marker_ids in enumerate(schedule):
+            corners, ids = self.frame_detections(marker_ids)
+            result = tracker.update(
+                corners,
+                ids,
+                0,
+                self.frame_shape,
+                now=frame_index / 10,
+            )
+
+        self.assertTrue(result.calibrated)
+        self.assertEqual(
+            set(marker_tracking.CALIBRATION_CORNER_IDS),
+            set(tracker.calibration_candidates),
+        )
+        self.assertTrue(
+            all(
+                candidate["stable"]
+                for candidate in tracker.calibration_candidates.values()
+            )
+        )
+
+    def test_moved_corner_restarts_its_black_box_discovery(self):
+        tracker = marker_tracking.MarkerTracker(
+            output_size=marker_tracking.output_size_for_area(600, 400)
+        )
+        for frame_index in range(3):
+            corners, ids = self.frame_detections((0,))
+            tracker.update(corners, ids, 0, self.frame_shape, now=frame_index / 10)
+        original = tracker.calibration_candidates[0]["center"].copy()
+        self.assertTrue(tracker.calibration_candidates[0]["stable"])
+
+        moved = dict(self.centers)
+        moved[0] = (self.centers[0][0] + 80, self.centers[0][1] + 80)
+        for frame_index in range(3, 6):
+            corners, ids = self.frame_detections((0,), moved)
+            result = tracker.update(
+                corners, ids, 0, self.frame_shape, now=frame_index / 10
+            )
+
+        updated = tracker.calibration_candidates[0]["center"]
+        self.assertTrue(tracker.calibration_candidates[0]["stable"])
+        self.assertFalse(np.allclose(updated, original, atol=6))
+        self.assertTrue(np.allclose(updated, moved[0], atol=6))
+        self.assertFalse(result.calibrated)
+
     def test_output_size_scales_to_long_edge_and_preserves_aspect_ratio(self):
         self.assertEqual(marker_tracking.output_size_for_area(600, 400), (1000, 667))
         with self.assertRaises(ValueError):
@@ -571,6 +627,206 @@ class AutoConfirmTests(MarkerTrackerTests):
             marker_tracking.MarkerTracker(
                 output_size=marker_tracking.output_size_for_area(600, 400),
                 auto_confirm_seconds=-1,
+            )
+
+
+class GeometricDetectionTests(unittest.TestCase):
+    frame_shape = (720, 1280, 3)
+
+    @staticmethod
+    def draw_marker(frame, center, size=60, angle=0.0, marker_id=None):
+        corners = np.asarray([
+            [-size/2, -size/2],
+            [ size/2, -size/2],
+            [ size/2,  size/2],
+            [-size/2,  size/2],
+        ], dtype=np.float32)
+        rad = np.deg2rad(angle)
+        rot = np.array([[np.cos(rad), -np.sin(rad)], [np.sin(rad), np.cos(rad)]], dtype=np.float32)
+        pts = (corners @ rot.T) + np.asarray(center, dtype=np.float32)
+        cv2.fillConvexPoly(frame, pts.astype(np.int32), (20, 20, 20))
+        inner = (corners * 0.65 @ rot.T) + np.asarray(center, dtype=np.float32)
+        cv2.fillConvexPoly(frame, inner.astype(np.int32), (235, 235, 235))
+        if marker_id is not None:
+            cv2.putText(frame, str(marker_id), (int(center[0]-10), int(center[1])+5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (30, 30, 30), 1, cv2.LINE_AA)
+        return pts.astype(np.float64)
+
+    def make_frame(self):
+        frame = np.full(self.frame_shape, 245, dtype=np.uint8)
+        centers = {
+            0: (120, 100),
+            1: (1160, 100),
+            3: (1160, 620),
+            2: (120, 620),
+            4: (640, 360),
+        }
+        truth = {}
+        for marker_id, center in centers.items():
+            truth[marker_id] = self.draw_marker(frame, center, size=70, angle=5.0 if marker_id == 4 else 0.0, marker_id=marker_id)
+        return frame, truth
+
+    def test_find_marker_squares_and_assign_ids_by_position(self):
+        frame, truth = self.make_frame()
+        candidates = marker_tracking.find_marker_squares(frame)
+        candidates = marker_tracking._cluster_by_area(candidates)
+        assigned = marker_tracking.assign_marker_ids_by_position(candidates, frame.shape)
+        self.assertEqual(set(assigned), {0, 1, 2, 3, 4})
+        for marker_id, cand in assigned.items():
+            err = np.linalg.norm(cand["center"] - truth[marker_id].mean(axis=0))
+            self.assertLess(err, 20.0)
+
+    def test_detect_with_priors_uses_roi_geometry(self):
+        frame, truth = self.make_frame()
+        detector = marker_tracking.ArucoMarkerDetector(
+            roi_config=marker_tracking.RoiConfig(enabled=True, corner_box_px=120, carriage_box_px=140)
+        )
+        priors = {mid: pts + np.array([[2.0, -1.0], [-1.0, 2.0], [1.0, 1.0], [-2.0, -1.0]]) for mid, pts in truth.items()}
+        corners, ids, rejected = detector.detect(frame, priors=priors)
+        self.assertIsNotNone(ids)
+        found = set(int(i) for i in np.asarray(ids).reshape(-1))
+        self.assertEqual(found, {0, 1, 2, 3, 4})
+        by_id = {int(mid): c.reshape(4, 2) for c, mid in zip(corners, np.asarray(ids).reshape(-1))}
+        for marker_id, pts in truth.items():
+            err = float(np.mean(np.linalg.norm(by_id[marker_id] - pts, axis=1)))
+            self.assertLess(err, 3.0)
+
+    def test_geometric_roi_carriage_uses_aruco_confirmation_not_black_white(self):
+        frame, truth = self.make_frame()
+        detector = marker_tracking.ArucoMarkerDetector(
+            roi_config=marker_tracking.RoiConfig(
+                enabled=True, geometric_detection=True
+            )
+        )
+        prior = truth[4] + np.asarray(
+            [[1.0, -1.0], [-1.0, 1.0], [1.0, 1.0], [-1.0, -1.0]]
+        )
+        with mock.patch.object(
+            marker_tracking.subpixel_refiner,
+            "confirm_black_white_marker",
+            side_effect=AssertionError("carriage should not use black/white confirmation"),
+        ):
+            corners, ids, _ = detector.detect(frame, priors={4: prior})
+
+        self.assertIsNotNone(ids)
+        self.assertEqual(set(np.asarray(ids).reshape(-1).tolist()), {4})
+        self.assertIn(
+            "ArUco", detector.last_roi_debug["confirmations"][4]["reason"]
+        )
+
+    def test_detect_seed_carriage_returns_only_id_four(self):
+        detector = marker_tracking.ArucoMarkerDetector.__new__(
+            marker_tracking.ArucoMarkerDetector
+        )
+        corner_zero = MarkerTrackerTests.marker_corners((20, 20))
+        carriage = MarkerTrackerTests.marker_corners((80, 80))
+        detector._detect_aruco = mock.Mock(
+            return_value=(
+                [corner_zero, carriage],
+                np.asarray([[0], [4]], dtype=np.int32),
+                0,
+            )
+        )
+
+        seed = detector.detect_seed_carriage(np.zeros((100, 100, 3), dtype=np.uint8))
+
+        np.testing.assert_allclose(seed, carriage.reshape(4, 2))
+
+    @staticmethod
+    def sized_candidate(center, area):
+        center = np.asarray(center, dtype=np.float64)
+        half = np.sqrt(float(area)) / 2.0
+        corners = center + np.asarray(
+            [[-half, -half], [half, -half], [half, half], [-half, half]],
+            dtype=np.float64,
+        )
+        return {
+            "corners": corners,
+            "center": center,
+            "area": float(area),
+            "compactness": 0.79,
+            "contrast": 200.0,
+            "confirmed": True,
+        }
+
+    def test_select_geometric_candidates_rejects_size_outlier_and_exempts_carriage(self):
+        candidates = [
+            self.sized_candidate((100, 100), 4900),
+            self.sized_candidate((1100, 100), 4900),
+            self.sized_candidate((1100, 700), 4900),
+            self.sized_candidate((100, 700), 4900),
+            self.sized_candidate((600, 400), 90000),
+            self.sized_candidate((160, 160), 40000),
+        ]
+
+        assigned, reference_area, rejected = marker_tracking.select_geometric_candidates(
+            candidates, (720, 1280), ratio=1.8
+        )
+
+        self.assertEqual(reference_area, 4900.0)
+        self.assertEqual(set(assigned), {0, 1, 2, 3, 4})
+        self.assertEqual(len(rejected), 1)
+        self.assertLess(
+            float(np.linalg.norm(assigned[4]["center"] - np.asarray([600.0, 400.0]))),
+            1.0,
+        )
+
+    def test_roi_mode_never_calls_full_frame_detector(self):
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        detector = marker_tracking.ArucoMarkerDetector(
+            roi_config=marker_tracking.RoiConfig(
+                enabled=True, geometric_detection=True
+            )
+        )
+        prior = np.asarray([[20, 20], [60, 20], [60, 60], [20, 60]], dtype=np.float64)
+
+        with mock.patch.object(
+            detector, "_detect_aruco", side_effect=AssertionError("full-frame scan")
+        ):
+            empty_corners, empty_ids, _ = detector.detect(frame, priors=None)
+            missed_corners, missed_ids, _ = detector.detect(frame, priors={0: prior})
+
+        self.assertEqual(empty_corners, [])
+        self.assertIsNone(empty_ids)
+        self.assertEqual(missed_corners, [])
+        self.assertIsNone(missed_ids)
+
+    def test_previous_with_roi_detects_inside_crop_and_maps_coordinates(self):
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        config = marker_tracking.RoiConfig(
+            enabled=True,
+            previous_with_roi=True,
+            carriage_box_px=40,
+        )
+        detector = marker_tracking.ArucoMarkerDetector(roi_config=config)
+        prior = np.asarray([[20, 20], [60, 20], [60, 60], [20, 60]], dtype=np.float64)
+        crop_corners = np.asarray(
+            [[[5, 5], [15, 5], [15, 15], [5, 15]]], dtype=np.float32
+        )
+
+        with mock.patch.object(
+            detector,
+            "_detect_aruco",
+            return_value=(crop_corners, np.asarray([[4]]), 0),
+        ) as detect:
+            corners, ids, _rejected = detector.detect(frame, priors={4: prior})
+
+        self.assertEqual(detect.call_count, 1)
+        self.assertEqual(detect.call_args.args[0].shape, (40, 40, 3))
+        np.testing.assert_array_equal(ids, np.asarray([[4]]))
+        np.testing.assert_allclose(
+            corners[0].reshape(4, 2),
+            crop_corners.reshape(4, 2) + np.asarray([20.0, 20.0]),
+        )
+
+    def test_roi_config_requires_one_detector_mode(self):
+        self.assertTrue(
+            marker_tracking.RoiConfig(enabled=True).geometric_detection
+        )
+        with self.assertRaises(ValueError):
+            marker_tracking.RoiConfig(
+                enabled=True,
+                previous_with_roi=True,
+                geometric_detection=True,
             )
 
 

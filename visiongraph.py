@@ -27,49 +27,115 @@ if _requested_sink(sys.argv[1:]) != "json":
     os.environ.setdefault("QT_QPA_FONTDIR", "/usr/share/fonts")
 
 import argparse
+import math
 import signal
 import time
 from collections import deque
+from pathlib import Path
 
 import argv_config
 import camera_select
 import discovery
 import overlay
 import pipeline
+import setup_config
 import sources
+import video_fixtures
 
 
 FPS_WINDOW_SECONDS = 3.0
-CALIBRATION_RETRY_SECONDS = 15.0
+ROI_BOOTSTRAP_SECONDS = 15.0
+ROI_STATUS_SECONDS = 3.0
 
 
-def _fps_levels(requested_fps):
-    """Descending FPS ladder that can step below the requested rate."""
-    requested = float(requested_fps)
-    levels = [requested]
-    floor = min(1.0, requested)
-    while len(levels) < 6:
-        next_level = max(floor, round(levels[-1] * 0.8, 1))
-        if next_level >= levels[-1]:
-            break
-        levels.append(next_level)
+def _fps_levels(fps):
+    rate = float(fps)
+    levels = [rate]
+    while rate > 1.0:
+        rate = max(1.0, rate / 2.0)
+        if levels[-1] != rate:
+            levels.append(rate)
     return tuple(levels)
+
+
+def _validate_detection_modes(parser, args):
+    ratio = float(args.marker_size_ratio)
+    if not math.isfinite(ratio) or ratio <= 0:
+        parser.error("--marker-size-ratio must be positive and finite")
+    if not args.roi_detection and (
+        args.previous_with_roi or args.geometric_detection
+    ):
+        parser.error("--roi-detection is required for ROI detection modes")
+    if args.roi_detection and args.previous_with_roi == args.geometric_detection:
+        parser.error(
+            "--roi-detection requires exactly one of --previous-with-roi or --geometric-detection"
+        )
 
 
 def build_parser():
     parser = argparse.ArgumentParser(description="VisionGraph runtime")
-    parser.add_argument("--source", choices=["mjpeg"], default="mjpeg")
+    parser.add_argument(
+        "--source", choices=["mjpeg", "video"], default="mjpeg"
+    )
+    parser.add_argument("--video", help="local video file for --source video")
+    parser.add_argument(
+        "--fit",
+        choices=video_fixtures.FIT_MODES,
+        default="crop",
+        help="how to adapt a recorded video to --res (default crop)",
+    )
     parser.add_argument("--sink", choices=["render", "json"], default="render")
-    parser.add_argument("--policy", choices=["fixed", "adaptive"], default="fixed")
     parser.add_argument("--output", help="state file for --sink json")
     parser.add_argument("--debug-frames", help="annotated JPEG for browser debugging")
     parser.add_argument("--debug-width", type=int, default=640)
+    parser.add_argument(
+        "--debug-roi",
+        action="store_true",
+        help="overlay ROI boxes and black-square candidates on the debug stream/window",
+    )
     parser.add_argument("--hub-url", help="CommandHub base URL (skips mDNS)")
+    parser.add_argument("--roi-detection", action="store_true")
+    parser.add_argument("--previous-with-roi", action="store_true")
+    parser.add_argument("--geometric-detection", action="store_true")
+    parser.add_argument("--marker-size-ratio", type=float, default=1.8)
+    parser.add_argument("--threaded-source", action="store_true")
     argv_config.add_arguments(parser, marker_area=True, limit=True)
     return parser
 
 
 def _resolve_config(parser, argv, args):
+    if args.source == "video":
+        default_marker_area = None
+        if (
+            not any(
+                value is not None
+                for value in (
+                    getattr(args, "marker_area", None),
+                    getattr(args, "marker_width", None),
+                    getattr(args, "marker_height", None),
+                )
+            )
+            and args.video
+        ):
+            video_path = Path(args.video).expanduser()
+            if video_path.is_file():
+                try:
+                    metadata = video_fixtures.load_metadata(video_path)
+                    default_marker_area = video_fixtures.metadata_marker_area(
+                        metadata
+                    )
+                except video_fixtures.VideoFixtureError as exc:
+                    parser.error(str(exc))
+        try:
+            return argv_config.resolve_video(
+                argv,
+                args,
+                require_marker_area=True,
+                require_limit=args.sink == "render",
+                default_marker_area=default_marker_area,
+            )
+        except argv_config.ConfigError as exc:
+            parser.error(str(exc))
     if args.hub_url:
         discovery.use_static_url(args.hub_url)
     try:
@@ -81,6 +147,11 @@ def _resolve_config(parser, argv, args):
         )
     except argv_config.ConfigError as exc:
         parser.error(str(exc))
+
+
+def _source_now(source):
+    value = getattr(source, "time", None)
+    return float(value) if value is not None else time.monotonic()
 
 
 def _make_sink(args, pipe, marker_area, working_area, reset):
@@ -101,10 +172,109 @@ def _make_debug(args):
     return stream_sink.StreamSink(args.debug_frames, max_width=args.debug_width)
 
 
+def _publish_vision_step(
+    sink,
+    debug,
+    step,
+    frame,
+    stream_fps,
+    args,
+    pipe,
+    marker_area,
+    working_area,
+    force_full_frame=False,
+):
+    roi_debug = pipe.roi_debug if args.debug_roi else None
+    if args.sink == "json":
+        sink.handle(step, frame)
+        if debug is not None:
+            debug.publish(
+                overlay.prepare_display_frame(
+                    frame,
+                    step.result,
+                    bool(args.debug_roi or force_full_frame),
+                    step.estimate,
+                    marker_area,
+                    working_area,
+                    roi_debug=roi_debug,
+                )
+            )
+        return True
+    display = sink.render(
+        step,
+        frame,
+        stream_fps,
+        roi_debug=roi_debug,
+        force_full_frame=bool(args.debug_roi or force_full_frame),
+    )
+    if debug is not None:
+        debug.publish(display)
+    return sink.handle_key()
+
+
+def _run_roi_bootstrap(
+    args,
+    source,
+    pipe,
+    sink,
+    debug,
+    marker_area,
+    working_area,
+    stop,
+):
+    started = _source_now(source)
+    last_status = started - ROI_STATUS_SECONDS
+    print("Waiting for geometric calibration and ArUco carriage confirmation...")
+    while not stop["requested"]:
+        frame = source.read()
+        if frame is None:
+            print(
+                "Video/stream ended before geometric calibration completed.",
+                file=sys.stderr,
+            )
+            return False
+        now = _source_now(source)
+        elapsed = now - started
+        if elapsed >= ROI_BOOTSTRAP_SECONDS:
+            status = (pipe.roi_debug or {}).get("status", "no black-square candidates")
+            print(
+                f"Geometric bootstrap timed out after {elapsed:.0f}s: {status}\n"
+                "Check --debug-roi output and camera framing, then restart VisionGraph.",
+                file=sys.stderr,
+            )
+            return False
+        step = pipe.bootstrap_step(frame, now=now)
+        if args.debug_roi and pipe.roi_debug is None:
+            pipe.debug_full_frame(frame)
+        if not _publish_vision_step(
+            sink,
+            debug,
+            step,
+            frame,
+            None,
+            args,
+            pipe,
+            marker_area,
+            working_area,
+            force_full_frame=True,
+        ):
+            return "stopped"
+        if step.result.calibrated and getattr(pipe, "bootstrap_ready", True):
+            pipe.finish_bootstrap()
+            print("Calibration complete; starting ROI tracking.")
+            return True
+        if now - last_status >= ROI_STATUS_SECONDS:
+            status = (pipe.roi_debug or {}).get("status", "no black-square candidates")
+            print(f"Bootstrap {elapsed:.0f}s: {status}")
+            last_status = now
+    return "stopped"
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     parser = build_parser()
     args = parser.parse_args(argv)
+    _validate_detection_modes(parser, args)
     if args.sink != "json":
         os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
         os.environ.setdefault("QT_QPA_FONTDIR", "/usr/share/fonts")
@@ -112,15 +282,69 @@ def main(argv=None):
         parser.error("--output is required with --sink json")
     config = _resolve_config(parser, argv, args)
 
-    camera = config["camera"]
-    width, height = config["resolution"]
+    camera = config.get("camera")
     marker_width = config["marker_width"]
     marker_height = config["marker_height"]
     marker_area = (marker_width, marker_height)
     working_area = config.get("area")
-    requested_fps = config["fps"]
 
-    pipe = pipeline.VisionPipeline(marker_width, marker_height)
+    if args.source == "video":
+        if not args.video:
+            parser.error("--video is required with --source video")
+        video_path = Path(args.video).expanduser()
+        if not video_path.is_file():
+            parser.error(f"video file {video_path} does not exist")
+        try:
+            raw_source = sources.VideoFileSource(video_path)
+        except video_fixtures.VideoFixtureError as exc:
+            parser.error(str(exc))
+        target = (raw_source.width, raw_source.height)
+        if args.res:
+            try:
+                target = setup_config.parse_resolution(args.res)
+            except (TypeError, ValueError) as exc:
+                raw_source.close()
+                parser.error(str(exc))
+            if target[0] > raw_source.width or target[1] > raw_source.height:
+                raw_source.close()
+                parser.error(
+                    f"--res {target[0]}x{target[1]} is larger than video "
+                    f"{raw_source.width}x{raw_source.height}"
+                )
+        try:
+            source = sources.DownscaleSource(raw_source, target, fit=args.fit)
+        except ValueError as exc:
+            raw_source.close()
+            parser.error(str(exc))
+        width, height = target
+        requested_fps = source.fps
+        print(
+            f"Selected video {video_path} at {raw_source.width}x{raw_source.height} "
+            f"-> {width}x{height} @ {requested_fps:g} FPS"
+        )
+        camera = None
+    else:
+        width, height = config["resolution"]
+        requested_fps = config["fps"]
+        stream_url = camera_select.stream_url(
+            camera, width, height, requested_fps
+        )
+        print(
+            f"Selected camera {camera['id']} "
+            f"({camera.get('facing')} {camera.get('type')}) "
+            f"at {width}x{height} @ {requested_fps} FPS"
+        )
+        print(f"Connecting to {stream_url}...")
+        source = sources.MjpegSource(stream_url)
+
+    pipe = pipeline.VisionPipeline(
+        marker_width,
+        marker_height,
+        roi_detection=args.roi_detection,
+        previous_with_roi=args.previous_with_roi,
+        geometric_detection=args.geometric_detection,
+        marker_size_ratio=args.marker_size_ratio,
+    )
     output_size = pipe.output_size
     if working_area is not None:
         print(f"Machine limit area: {working_area.to_dict()}")
@@ -130,35 +354,10 @@ def main(argv=None):
         "(longest edge 1000 pixels)"
     )
 
-    stream_url = camera_select.stream_url(camera, width, height, requested_fps)
-    print(
-        f"Selected camera {camera['id']} "
-        f"({camera.get('facing')} {camera.get('type')}) "
-        f"at {width}x{height} @ {requested_fps} FPS"
-    )
-    print(f"Connecting to {stream_url}...")
-    source = sources.MjpegSource(stream_url)
-
-    adaptive = args.policy == "adaptive" and args.sink == "render"
-    resolutions = camera_select.choose_resolution_steps(camera)
-    try:
-        resolution_index = resolutions.index((width, height))
-    except ValueError:
-        resolution_index = 0
-    fps_levels = _fps_levels(requested_fps)
-    fps_index = 0
-
     frame_times = deque()
-    slow_windows = 0
-    started = time.monotonic()
-    last_fps_evaluation = started
-    calibration_started = started
-    last_resolution_retry = started
 
     def reset_calibration():
-        nonlocal calibration_started
         pipe.reset()
-        calibration_started = time.monotonic()
 
     debug = _make_debug(args)
     sink = _make_sink(args, pipe, marker_area, working_area, reset_calibration)
@@ -172,105 +371,65 @@ def main(argv=None):
         signal.signal(signal.SIGTERM, request_stop)
         signal.signal(signal.SIGINT, request_stop)
 
+    if args.debug_roi and debug is None:
+        print(
+            "--debug-roi is visible in the render window; add --debug-frames PATH "
+            "to publish the overlay to the browser debug stream."
+        )
+
     try:
+        if args.roi_detection:
+            bootstrapped = _run_roi_bootstrap(
+                args,
+                source,
+                pipe,
+                sink,
+                debug,
+                marker_area,
+                working_area,
+                stop,
+            )
+            if bootstrapped is False:
+                raise SystemExit(1)
+            if bootstrapped == "stopped":
+                return
         while not stop["requested"]:
             frame = source.read()
             if frame is None:
                 break
-            frame_time = time.monotonic()
-            frame_times.append(frame_time)
-            while frame_times and frame_times[0] < frame_time - FPS_WINDOW_SECONDS:
-                frame_times.popleft()
-            stream_fps = None
-            if len(frame_times) >= 2:
-                elapsed = frame_times[-1] - frame_times[0]
-                if elapsed >= FPS_WINDOW_SECONDS * 0.8:
-                    stream_fps = (len(frame_times) - 1) / elapsed
-
-            step = pipe.step(frame, now=frame_time)
-
-            if adaptive:
-                if (
-                    not step.result.calibrated
-                    and frame_time - calibration_started >= CALIBRATION_RETRY_SECONDS
-                ):
-                    if (
-                        resolution_index > 0
-                        and frame_time - last_resolution_retry
-                        >= CALIBRATION_RETRY_SECONDS
-                    ):
-                        resolution_index -= 1
-                        width, height = resolutions[resolution_index]
-                        print(
-                            "Calibration is still incomplete; trying higher "
-                            f"resolution {width}x{height} before reducing FPS"
-                        )
-                        stream_url = camera_select.stream_url(
-                            camera, width, height, requested_fps
-                        )
-                        source.reopen(stream_url)
-                        pipe.reset()
-                        frame_times.clear()
-                        now = time.monotonic()
-                        last_fps_evaluation = now
-                        calibration_started = now
-                        last_resolution_retry = now
-                        slow_windows = 0
-                        continue
-                    calibration_started = frame_time
-
-                if (
-                    stream_fps is not None
-                    and frame_time - last_fps_evaluation >= FPS_WINDOW_SECONDS
-                    and (step.result.calibrated or resolution_index == 0)
-                ):
-                    if stream_fps < requested_fps * 0.75:
-                        slow_windows += 1
-                    else:
-                        slow_windows = 0
-                    last_fps_evaluation = frame_time
-
-                    if slow_windows >= 2:
-                        if fps_index + 1 < len(fps_levels):
-                            fps_index += 1
-                            requested_fps = fps_levels[fps_index]
-                            print(
-                                f"Stream is slow; keeping {width}x{height} "
-                                f"resolution and reducing requested FPS to "
-                                f"{requested_fps}"
-                            )
-                            stream_url = camera_select.stream_url(
-                                camera, width, height, requested_fps
-                            )
-                            source.reopen(stream_url)
-                            frame_times.clear()
-                            last_fps_evaluation = time.monotonic()
-                        else:
-                            print(
-                                "Stream remains slow at "
-                                f"{requested_fps} requested FPS"
-                            )
-                        slow_windows = 0
-
-            if args.sink == "json":
-                sink.handle(step, frame)
-                if debug is not None:
-                    debug.publish(
-                        overlay.prepare_display_frame(
-                            frame,
-                            step.result,
-                            False,
-                            step.estimate,
-                            marker_area,
-                            working_area,
-                        )
-                    )
+            if args.source == "video":
+                pipeline_now = _source_now(source)
+                stream_fps = getattr(source, "fps", None)
             else:
-                display = sink.render(step, frame, stream_fps)
-                if debug is not None:
-                    debug.publish(display)
-                if not sink.handle_key():
-                    break
+                frame_time = time.monotonic()
+                frame_times.append(frame_time)
+                while (
+                    frame_times
+                    and frame_times[0] < frame_time - FPS_WINDOW_SECONDS
+                ):
+                    frame_times.popleft()
+                stream_fps = None
+                if len(frame_times) >= 2:
+                    elapsed = frame_times[-1] - frame_times[0]
+                    if elapsed >= FPS_WINDOW_SECONDS * 0.8:
+                        stream_fps = (len(frame_times) - 1) / elapsed
+                pipeline_now = frame_time
+
+            step = pipe.step(frame, now=pipeline_now)
+            if args.debug_roi and pipe.roi_debug is None:
+                pipe.debug_full_frame(frame)
+            if not _publish_vision_step(
+                sink,
+                debug,
+                step,
+                frame,
+                stream_fps,
+                args,
+                pipe,
+                marker_area,
+                working_area,
+            ):
+                break
     finally:
         source.close()
         if args.sink == "render":

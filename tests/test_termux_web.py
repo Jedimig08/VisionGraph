@@ -3,6 +3,7 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import mock
 
 import sources
@@ -156,8 +157,36 @@ class ProcessorTests(unittest.TestCase):
         self.assertIn("visiongraph.py", joined)
         self.assertIn("--sink", command)
         self.assertIn("json", command)
-        self.assertIn("--marker-width", command)
+        self.assertIn("--marker-area", command)
+        self.assertIn("600x400", command)
         self.assertIn("640x480", command)
+
+    def test_request_start_forwards_roi_debug_flags(self):
+        processor = termux_web.VisionProcessor(
+            600,
+            400,
+            state_path=self.state_path,
+            camera_id="0",
+            resolution=(640, 480),
+            fps=2.0,
+            debug_frames=Path(self.directory.name) / "debug.jpg",
+            roi_detection=True,
+            geometric_detection=True,
+            marker_size_ratio=2.0,
+            debug_roi=True,
+        )
+        process = mock.Mock()
+        process.pid = 4243
+        with mock.patch.object(
+            termux_web.subprocess, "Popen", return_value=process
+        ) as spawn:
+            processor.request_start()
+        command = spawn.call_args.args[0]
+        self.assertIn("--roi-detection", command)
+        self.assertIn("--geometric-detection", command)
+        self.assertIn("--marker-size-ratio", command)
+        self.assertIn("2", command)
+        self.assertIn("--debug-roi", command)
 
     def test_request_start_refuses_a_second_worker(self):
         processor = termux_web.VisionProcessor(
@@ -241,6 +270,23 @@ class SharedWorkerTests(unittest.TestCase):
         ):
             frames = list(sources.jpeg_frames("http://hub/stream"))
         self.assertEqual(frames, [jpeg])
+
+
+class ModeValidationTests(unittest.TestCase):
+    def test_requires_one_detector_when_roi_is_enabled(self):
+        class FailingParser:
+            def error(self, message):
+                raise ValueError(message)
+
+        with self.assertRaises(ValueError):
+            termux_web._validate_detection_modes(
+                FailingParser(),
+                SimpleNamespace(
+                    roi_detection=True,
+                    previous_with_roi=False,
+                    geometric_detection=False,
+                ),
+            )
 
 
 class DebugRouteTests(unittest.TestCase):

@@ -1,0 +1,904 @@
+import csv
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import cv2
+import numpy as np
+
+import benchmark
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+def make_run(mode="previous", resolution="640x480", fps=30):
+    flags = dict(benchmark.MODES)[mode]
+    return benchmark.RunSpec(mode, resolution, fps, flags)
+
+
+class ParserTests(unittest.TestCase):
+    def test_video_mode_does_not_require_camera_id(self):
+        args = benchmark.build_parser().parse_args(
+            ["--video", "--video-dir", "/tmp/videos", "--marker-area", "210x297"]
+        )
+        self.assertTrue(args.video)
+        self.assertEqual(args.video_dir, "/tmp/videos")
+        self.assertEqual(args.fit, "crop")
+
+    def test_marker_area_is_optional_at_parser_level(self):
+        args = benchmark.build_parser().parse_args(["--camera-id", "2"])
+        self.assertIsNone(args.marker_area)
+
+    def test_marker_area_uses_shared_parser(self):
+        parser = benchmark.build_parser()
+        with mock.patch.object(
+            benchmark.argv_config,
+            "parse_marker_area",
+            return_value=(210.0, 297.0),
+        ) as parse:
+            args = parser.parse_args(
+                ["--camera-id", "2", "--marker-area", "210x297"]
+            )
+        parse.assert_called_once_with("210x297")
+        self.assertEqual(args.marker_area, (210.0, 297.0))
+
+    def test_res_override_is_rejected(self):
+        with self.assertRaises(SystemExit):
+            benchmark.build_parser().parse_args(
+                [
+                    "--camera-id",
+                    "2",
+                    "--marker-area",
+                    "210x297",
+                    "--res",
+                    "640x480",
+                ]
+            )
+
+    def test_defaults(self):
+        args = benchmark.build_parser().parse_args(
+            ["--camera-id", "2", "--marker-area", "210x297"]
+        )
+        self.assertEqual(args.output, benchmark.DEFAULT_OUTPUT)
+        self.assertEqual(
+            args.calibration_timeout, benchmark.CALIBRATION_TIMEOUT_SECONDS
+        )
+        self.assertEqual(
+            args.measure_video_seconds, benchmark.MEASURE_VIDEO_SECONDS
+        )
+
+
+class ResolutionDiscoveryTests(unittest.TestCase):
+    def test_dedupes_and_sorts_deterministically(self):
+        camera = {
+            "supportedResolutions": [
+                {"width": 1280, "height": 720},
+                {"width": 640, "height": 480},
+                {"width": 1280, "height": 720},
+                {"width": 800, "height": 600},
+            ]
+        }
+        self.assertEqual(
+            benchmark.discover_resolutions(camera),
+            ["640x480", "800x600", "1280x720"],
+        )
+
+    def test_skips_resolutions_below_minimum(self):
+        camera = {
+            "supportedResolutions": [
+                {"width": 176, "height": 144},
+                {"width": 639, "height": 480},
+                {"width": 640, "height": 479},
+                {"width": 640, "height": 480},
+                {"width": 720, "height": 480},
+            ]
+        }
+        self.assertEqual(
+            benchmark.discover_resolutions(camera),
+            ["640x480", "720x480"],
+        )
+
+    def test_ignores_invalid_entries(self):
+        camera = {
+            "supportedResolutions": [
+                {"width": 0, "height": 480},
+                {"width": "x", "height": 2},
+                {"width": 640, "height": 480},
+            ]
+        }
+        self.assertEqual(benchmark.discover_resolutions(camera), ["640x480"])
+
+    def test_empty_advertised_list(self):
+        self.assertEqual(
+            benchmark.discover_resolutions({"supportedResolutions": []}), []
+        )
+
+    def test_only_selected_camera_resolutions_are_used(self):
+        cameras = [
+            {"id": "2", "supportedResolutions": [{"width": 640, "height": 480}]},
+            {"id": "3", "supportedResolutions": [{"width": 1920, "height": 1080}]},
+        ]
+        with mock.patch.object(
+            benchmark.camera_select, "get_cameras", return_value=cameras
+        ):
+            camera, resolutions = benchmark.select_target_camera(
+                SimpleNamespace(camera_id="2")
+            )
+        self.assertEqual(camera["id"], "2")
+        self.assertEqual(resolutions, ["640x480"])
+
+    def test_missing_camera_fails_clearly(self):
+        cameras = [
+            {"id": "3", "supportedResolutions": [{"width": 640, "height": 480}]}
+        ]
+        with mock.patch.object(
+            benchmark.camera_select, "get_cameras", return_value=cameras
+        ):
+            with self.assertRaises(benchmark.BenchmarkError):
+                benchmark.select_target_camera(SimpleNamespace(camera_id="2"))
+
+    def test_camera_without_resolutions_fails_clearly(self):
+        cameras = [{"id": "2", "supportedResolutions": []}]
+        with mock.patch.object(
+            benchmark.camera_select, "get_cameras", return_value=cameras
+        ):
+            with self.assertRaises(benchmark.BenchmarkError):
+                benchmark.select_target_camera(SimpleNamespace(camera_id="2"))
+
+    def test_resolution_list_is_not_hardcoded(self):
+        cameras = [
+            {"id": "2", "supportedResolutions": [{"width": 640, "height": 777}]}
+        ]
+        with mock.patch.object(
+            benchmark.camera_select, "get_cameras", return_value=cameras
+        ):
+            _, resolutions = benchmark.select_target_camera(
+                SimpleNamespace(camera_id="2")
+            )
+        self.assertEqual(resolutions, ["640x777"])
+        for name in ("RESOLUTIONS", "DEFAULT_RESOLUTIONS", "SUPPORTED_RESOLUTIONS"):
+            self.assertFalse(hasattr(benchmark, name))
+
+    def test_low_resolution_camera_fails_clearly(self):
+        cameras = [
+            {"id": "2", "supportedResolutions": [{"width": 320, "height": 240}]}
+        ]
+        with mock.patch.object(
+            benchmark.camera_select, "get_cameras", return_value=cameras
+        ):
+            with self.assertRaises(benchmark.BenchmarkError) as exc:
+                benchmark.select_target_camera(SimpleNamespace(camera_id="2"))
+        self.assertIn(">= 640x480", str(exc.exception))
+
+
+class ArgvMappingTests(unittest.TestCase):
+    def argv(self, mode):
+        return benchmark.build_argv(
+            make_run(mode), "2", (210.0, 297.0), "/tmp/state.json"
+        )
+
+    def test_previous_has_no_roi_flags(self):
+        argv = self.argv("previous")
+        self.assertNotIn("--roi-detection", argv)
+        self.assertNotIn("--previous-with-roi", argv)
+        self.assertNotIn("--geometric-detection", argv)
+        self.assertNotIn("--debug-frames", argv)
+
+    def test_previous_with_roi_flags(self):
+        argv = self.argv("previous-with-ROI")
+        self.assertIn("--roi-detection", argv)
+        self.assertIn("--previous-with-roi", argv)
+        self.assertNotIn("--geometric-detection", argv)
+
+    def test_geometric_flags(self):
+        argv = self.argv("geometric")
+        self.assertIn("--roi-detection", argv)
+        self.assertIn("--geometric-detection", argv)
+        self.assertNotIn("--previous-with-roi", argv)
+
+    def test_required_values_are_passed(self):
+        argv = self.argv("previous")
+        self.assertEqual(argv[argv.index("--sink") + 1], "json")
+        self.assertEqual(argv[argv.index("--output") + 1], "/tmp/state.json")
+        self.assertEqual(argv[argv.index("--camera-id") + 1], "2")
+        self.assertEqual(argv[argv.index("--res") + 1], "640x480")
+        self.assertEqual(argv[argv.index("--fps") + 1], "30")
+        self.assertEqual(argv[argv.index("--marker-area") + 1], "210x297")
+
+
+class MatrixTests(unittest.TestCase):
+    def test_covers_all_modes_and_fps(self):
+        runs = benchmark.build_run_matrix(["640x480"])
+        self.assertEqual(
+            {run.mode for run in runs},
+            {"previous", "previous-with-ROI", "geometric"},
+        )
+        self.assertEqual({run.fps for run in runs}, {30})
+        self.assertEqual(len(runs), 3)
+
+    def test_modes_rotate_per_resolution_fps_pair(self):
+        runs = benchmark.build_run_matrix(["640x480", "800x600"])
+        self.assertEqual(runs[0].mode, "previous")
+        self.assertEqual(runs[3].mode, "previous-with-ROI")
+
+
+class CalibrationStartTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = FakeClock()
+        self.recorder = benchmark.Recorder(
+            "2", measure_seconds=10, calibration_timeout=60, clock=self.clock
+        )
+
+    def test_previous_starts_on_first_calibrated_step(self):
+        self.recorder.reset(make_run("previous"))
+        not_calibrated = lambda: SimpleNamespace(  # noqa: E731
+            result=SimpleNamespace(calibrated=False)
+        )
+        calibrated = lambda: SimpleNamespace(  # noqa: E731
+            result=SimpleNamespace(calibrated=True)
+        )
+        self.recorder.step_call(not_calibrated)
+        self.assertFalse(self.recorder.state.measuring)
+        self.clock.advance(2.0)
+        self.recorder.step_call(calibrated)
+        self.assertTrue(self.recorder.state.measuring)
+        self.assertEqual(self.recorder.state.measured_start, 2.0)
+        self.assertEqual(len(self.recorder.state.step_ms), 1)
+
+    def test_previous_does_not_start_while_uncalibrated(self):
+        self.recorder.reset(make_run("previous"))
+        self.recorder.step_call(
+            lambda: SimpleNamespace(result=SimpleNamespace(calibrated=False))
+        )
+        self.assertFalse(self.recorder.state.measuring)
+
+    def test_roi_starts_after_finish_bootstrap_with_priors(self):
+        self.recorder.reset(make_run("previous-with-ROI"))
+        self.clock.advance(3.0)
+        self.recorder.finish_bootstrap_call(lambda: {1: "corners"})
+        self.assertTrue(self.recorder.state.measuring)
+        self.assertEqual(self.recorder.state.measured_start, 3.0)
+        self.assertEqual(self.recorder.state.calibration_started, 0.0)
+
+    def test_roi_does_not_start_without_priors(self):
+        self.recorder.reset(make_run("geometric"))
+        self.recorder.finish_bootstrap_call(lambda: None)
+        self.assertFalse(self.recorder.state.measuring)
+
+
+class DeadlineTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = FakeClock()
+        self.recorder = benchmark.Recorder(
+            "2", measure_seconds=10, calibration_timeout=60, clock=self.clock
+        )
+
+    def test_frames_pass_before_deadline(self):
+        self.recorder.reset(make_run("previous"))
+        self.recorder.state.begin(0.0)
+        self.clock.advance(9.9)
+        self.assertEqual(self.recorder.read_call(lambda: "frame"), "frame")
+        self.assertFalse(self.recorder.state.stopped)
+
+    def test_read_returns_none_at_deadline(self):
+        self.recorder.reset(make_run("previous"))
+        self.recorder.state.begin(0.0)
+        self.clock.advance(10.0)
+        self.assertIsNone(self.recorder.read_call(lambda: "frame"))
+        self.assertTrue(self.recorder.state.stopped)
+        self.assertEqual(self.recorder.state.stop_reason, "measured")
+        self.assertEqual(self.recorder.state.measured_end, 10.0)
+
+    def test_calibration_timeout_stops_the_run(self):
+        self.recorder.reset(make_run("previous"))
+        self.clock.advance(60.0)
+        self.assertIsNone(self.recorder.read_call(lambda: "frame"))
+        self.assertEqual(self.recorder.state.stop_reason, "calibration timeout")
+        self.assertEqual(self.recorder.state.failure_reason, "calibration timeout")
+
+
+class ArUcoAttributionTests(unittest.TestCase):
+    def test_aruco_calls_are_counted_on_the_current_step(self):
+        clock = FakeClock()
+        recorder = benchmark.Recorder("2", clock=clock)
+        recorder.reset(make_run("previous"))
+        state = recorder.state
+        state.begin(0.0)
+        state.in_step = True
+        recorder.aruco_call(lambda: "detected")
+        recorder.aruco_call(lambda: "detected")
+        state.record_step(0.0, 0.010)
+        state.in_step = False
+        recorder.aruco_call(lambda: "outside")
+        self.assertEqual(state.step_aruco, [2])
+        self.assertEqual(len(state.aruco_ms), 2)
+
+
+class FinalizeTests(unittest.TestCase):
+    def make_recorder(self):
+        clock = FakeClock()
+        return clock, benchmark.Recorder(
+            "2", measure_seconds=10, calibration_timeout=60, clock=clock
+        )
+
+    def test_pass_row_contains_metrics(self):
+        clock, recorder = self.make_recorder()
+        run = make_run("previous")
+        state = recorder.reset(run)
+        state.begin(0.0)
+        state.record_step(0.0, 0.010)
+        state.read_times.extend([0.0, 0.5, 1.0])
+        state.measured_end = 10.0
+        state.stop_reason = "measured"
+        state.stopped = True
+        row = recorder.finalize(run)
+        self.assertEqual(row["status"], "PASS")
+        self.assertEqual(row["frame_count"], 1)
+        self.assertAlmostEqual(row["step_median_ms"], 10.0)
+        self.assertGreater(row["achieved_fps"], 0.0)
+        self.assertEqual(row["failure_reason"], "")
+
+    def test_fail_when_calibration_never_completes(self):
+        _, recorder = self.make_recorder()
+        run = make_run("previous")
+        recorder.reset(run)
+        row = recorder.finalize(run)
+        self.assertEqual(row["status"], "FAIL")
+        self.assertEqual(row["failure_reason"], "calibration timeout")
+
+
+class CsvTests(unittest.TestCase):
+    def test_writes_header_and_incremental_row(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "out.csv"
+            writer = benchmark.CsvWriter(path)
+            writer.write(
+                {
+                    "status": "PASS",
+                    "mode": "previous",
+                    "camera_id": "2",
+                    "resolution": "640x480",
+                    "fps_target": 30,
+                    "failure_reason": "",
+                }
+            )
+            writer.close()
+            with path.open(newline="", encoding="utf-8") as handle:
+                reader = csv.DictReader(handle)
+                rows = list(reader)
+                self.assertEqual(reader.fieldnames, list(benchmark.CSV_FIELDS))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["status"], "PASS")
+            self.assertEqual(rows[0]["mode"], "previous")
+            self.assertEqual(rows[0]["camera_id"], "2")
+
+
+class RunMatrixTests(unittest.TestCase):
+    def test_failures_are_recorded_and_matrix_continues(self):
+        clock = FakeClock()
+        recorder = benchmark.Recorder(
+            "2", measure_seconds=10, calibration_timeout=60, clock=clock
+        )
+        runs = [
+            make_run("previous"),
+            make_run("previous-with-ROI"),
+            make_run("geometric"),
+        ]
+        calls = []
+
+        def fake_main(argv):
+            calls.append(argv)
+            state = recorder.state
+            if state.run.mode == "previous-with-ROI":
+                raise SystemExit(1)
+            state.begin(0.0)
+            state.record_step(0.0, 0.010)
+            state.read_times.extend([0.0, 0.5])
+            state.measured_end = 10.0
+            state.stop_reason = "measured"
+            state.stopped = True
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "out.csv"
+            writer = benchmark.CsvWriter(path)
+            ui = benchmark.BenchmarkUI(
+                stream=io.StringIO(),
+                measure_seconds=10,
+                calibration_timeout=60,
+            )
+            ui.announce(len(runs))
+            rows = benchmark.run_matrix(
+                runs,
+                camera_id="2",
+                marker_area=(210.0, 297.0),
+                writer=writer,
+                recorder=recorder,
+                ui=ui,
+                workdir=Path(directory),
+                main_func=fake_main,
+            )
+            writer.close()
+            self.assertEqual(
+                [row["status"] for row in rows], ["PASS", "FAIL", "PASS"]
+            )
+            self.assertEqual(len(calls), 3)
+            with path.open(newline="", encoding="utf-8") as handle:
+                self.assertEqual(len(list(csv.DictReader(handle))), 3)
+
+
+class VideoMatrixTests(unittest.TestCase):
+    def test_build_video_matrix_uses_sidecar_resolutions_and_fps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            video = Path(directory) / "clip.avi"
+            writer = cv2.VideoWriter(
+                str(video),
+                cv2.VideoWriter_fourcc(*"MJPG"),
+                15.0,
+                (64, 48),
+            )
+            try:
+                writer.write(np.zeros((48, 64, 3), dtype=np.uint8))
+            finally:
+                writer.release()
+            metadata = {
+                "camera_id": "2",
+                "requested_fps": 15.0,
+                "marker_area": {"width": 600, "height": 400},
+                "supported_resolutions": [
+                    "320x240",
+                    "640x480",
+                    "1280x720",
+                ],
+            }
+            with mock.patch.object(
+                benchmark.video_fixtures, "load_metadata", return_value=metadata
+            ), mock.patch.object(
+                benchmark.video_fixtures,
+                "probe_video",
+                return_value={"resolution": (1280, 720), "fps": 15.0},
+            ):
+                runs = benchmark.build_video_run_matrix(
+                    [video], fit="stretch"
+                )
+        self.assertEqual(len(runs), 2 * 3)
+        self.assertEqual(
+            {run.resolution for run in runs}, {"640x480", "1280x720"}
+        )
+        self.assertEqual({run.mode for run in runs}, set(dict(benchmark.MODES)))
+        self.assertTrue(all(run.video == str(video) for run in runs))
+        self.assertTrue(all(run.video_fps == 15.0 for run in runs))
+        self.assertTrue(
+            all(run.source_resolution == "1280x720" for run in runs)
+        )
+        self.assertTrue(all(run.camera_id == "2" for run in runs))
+        self.assertTrue(all(run.fit == "stretch" for run in runs))
+        self.assertTrue(all(run.marker_area == (600.0, 400.0) for run in runs))
+
+    def test_video_matrix_filters_camera_and_rejects_no_runs(self):
+        with mock.patch.object(
+            benchmark.video_fixtures,
+            "load_metadata",
+            return_value={
+                "camera_id": "3",
+                "marker_area": {"width": 600, "height": 400},
+                "supported_resolutions": ["640x480"],
+            },
+        ), mock.patch.object(
+            benchmark.video_fixtures,
+            "probe_video",
+            return_value={"resolution": (640, 480)},
+        ):
+            with self.assertRaisesRegex(benchmark.BenchmarkError, "no eligible"):
+                benchmark.build_video_run_matrix(
+                    ["clip.avi"], camera_id="2"
+                )
+        with mock.patch.object(
+            benchmark.video_fixtures,
+            "load_metadata",
+            return_value={
+                "camera_id": "2",
+                "marker_area": {"width": 600, "height": 400},
+                "supported_resolutions": ["320x240"],
+            },
+        ), mock.patch.object(
+            benchmark.video_fixtures,
+            "probe_video",
+            return_value={"resolution": (640, 480)},
+        ):
+            with self.assertRaisesRegex(benchmark.BenchmarkError, "no eligible"):
+                benchmark.build_video_run_matrix(["clip.avi"])
+
+    def test_video_matrix_uses_sidecar_marker_area_or_override(self):
+        metadata = {
+            "camera_id": "2",
+            "marker_area": {"width": 600, "height": 400},
+            "supported_resolutions": ["640x480"],
+        }
+        with mock.patch.object(
+            benchmark.video_fixtures, "load_metadata", return_value=metadata
+        ), mock.patch.object(
+            benchmark.video_fixtures,
+            "probe_video",
+            return_value={"resolution": (640, 480), "fps": 15.0},
+        ):
+            runs = benchmark.build_video_run_matrix(["clip.avi"])
+            self.assertTrue(
+                all(run.marker_area == (600.0, 400.0) for run in runs)
+            )
+            overridden = benchmark.build_video_run_matrix(
+                ["clip.avi"], marker_area=(210.0, 297.0)
+            )
+            self.assertTrue(
+                all(run.marker_area == (210.0, 297.0) for run in overridden)
+            )
+            metadata.pop("marker_area")
+            with self.assertRaises(benchmark.video_fixtures.VideoFixtureError):
+                benchmark.build_video_run_matrix(["clip.avi"])
+
+    def test_build_argv_video_mode(self):
+        run = benchmark.RunSpec(
+            "previous",
+            "640x480",
+            15.0,
+            dict(benchmark.MODES)["previous"],
+            video="/tmp/clip.avi",
+            video_fps=15.0,
+            source_resolution="1280x720",
+            camera_id="2",
+            fit="crop",
+            marker_area=(600.0, 400.0),
+        )
+        argv = benchmark.build_argv(run, "2", (210.0, 297.0), "/tmp/state.json")
+        self.assertEqual(argv[argv.index("--source") + 1], "video")
+        self.assertEqual(argv[argv.index("--video") + 1], "/tmp/clip.avi")
+        self.assertEqual(argv[argv.index("--res") + 1], "640x480")
+        self.assertEqual(argv[argv.index("--fit") + 1], "crop")
+        self.assertEqual(argv[argv.index("--marker-area") + 1], "600x400")
+        self.assertNotIn("--camera-id", argv)
+        self.assertNotIn("--fps", argv)
+        self.assertNotIn("--roi-detection", argv)
+
+
+class VideoRecorderTests(unittest.TestCase):
+    def make_recorder(self):
+        clock = FakeClock()
+        recorder = benchmark.Recorder(
+            "2",
+            measure_seconds=10,
+            calibration_timeout=60,
+            clock=clock,
+            measure_video_seconds=5,
+        )
+        return clock, recorder
+
+    def video_run(self, mode="previous"):
+        return benchmark.RunSpec(
+            mode,
+            "640x480",
+            15.0,
+            dict(benchmark.MODES)[mode],
+            video="/tmp/clip.avi",
+            video_fps=15.0,
+            source_resolution="640x480",
+            camera_id="2",
+        )
+
+    def test_video_measurement_stops_on_video_time_not_wall_time(self):
+        clock, recorder = self.make_recorder()
+        run = self.video_run()
+        state = recorder.reset(run)
+        state.begin(0.0, video_time=2.0)
+        source = SimpleNamespace(time=2.5)
+        self.assertEqual(
+            recorder.read_call(lambda item: "frame", source), "frame"
+        )
+        self.assertEqual(state.current_video_time, 2.5)
+        source.time = 7.0
+        self.assertEqual(
+            recorder.read_call(lambda item: "frame", source), "frame"
+        )
+        clock.advance(0.01)
+        self.assertIsNone(recorder.read_call(lambda item: "frame", source))
+        self.assertEqual(state.stop_reason, "measured")
+        self.assertEqual(state.measured_end_video, 7.0)
+        row = recorder.finalize(run)
+        self.assertEqual(row["measured_video_seconds"], 5.0)
+        self.assertEqual(row["source"], "video")
+        self.assertEqual(row["video"], "clip.avi")
+        self.assertEqual(row["source_resolution"], "640x480")
+        self.assertEqual(row["camera_id"], "2")
+
+    def test_video_ending_before_calibration_fails(self):
+        _, recorder = self.make_recorder()
+        run = self.video_run("previous-with-ROI")
+        state = recorder.reset(run)
+        source = SimpleNamespace(time=0.0)
+        self.assertIsNone(recorder.read_call(lambda item: None, source))
+        self.assertEqual(state.stop_reason, "video ended")
+        row = recorder.finalize(run)
+        self.assertEqual(row["status"], "FAIL")
+        self.assertIn("before calibration", row["failure_reason"])
+
+    def test_roi_bootstrap_starts_video_measurement(self):
+        _, recorder = self.make_recorder()
+        run = self.video_run("previous-with-ROI")
+        state = recorder.reset(run)
+        state.current_video_time = 4.0
+        recorder.finish_bootstrap_call(lambda: {1: "corners"})
+        self.assertEqual(state.measured_start_video, 4.0)
+        self.assertEqual(state.measured_start, 0.0)
+
+    def test_resize_call_collects_timings_only_for_video(self):
+        clock, recorder = self.make_recorder()
+
+        def resize():
+            clock.advance(0.02)
+            return "resized"
+
+        recorder.reset(self.video_run())
+        self.assertEqual(recorder.resize_call(resize), "resized")
+        self.assertEqual(recorder.state.resize_ms, [])
+        recorder.state.begin(0.0, video_time=0.0)
+        self.assertEqual(recorder.resize_call(resize), "resized")
+        self.assertEqual(recorder.resize_call(resize), "resized")
+        self.assertEqual(len(recorder.state.resize_ms), 2)
+        self.assertAlmostEqual(recorder.state.resize_ms[1], 20.0)
+        recorder.reset(make_run("previous"))
+        recorder.resize_call(lambda: "resized")
+        self.assertEqual(recorder.state.resize_ms, [])
+
+
+
+class MainWiringTests(unittest.TestCase):
+    def test_main_builds_matrix_from_discovered_resolutions(self):
+        camera = {
+            "id": "2",
+            "supportedResolutions": [
+                {"width": 640, "height": 480},
+                {"width": 1280, "height": 720},
+            ],
+        }
+        captured = {}
+
+        def fake_run_matrix(runs, **kwargs):
+            captured["runs"] = runs
+            captured.update(kwargs)
+            return []
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "out.csv"
+            with (
+                mock.patch.object(
+                    benchmark,
+                    "select_target_camera",
+                    return_value=(camera, ["640x480", "1280x720"]),
+                ),
+                mock.patch.object(
+                    benchmark, "run_matrix", side_effect=fake_run_matrix
+                ),
+                mock.patch.object(benchmark.BenchmarkUI, "announce"),
+                mock.patch.object(benchmark, "install_instrumentation"),
+                mock.patch.object(benchmark, "uninstall_instrumentation"),
+            ):
+                result = benchmark.main(
+                    [
+                        "--camera-id",
+                        "2",
+                        "--marker-area",
+                        "210x297",
+                        "--output",
+                        str(output),
+                    ]
+                )
+
+        self.assertEqual(result, 0)
+        self.assertEqual(len(captured["runs"]), 2 * 3 * 1)
+        self.assertEqual(captured["camera_id"], "2")
+        self.assertEqual(captured["marker_area"], (210.0, 297.0))
+
+    def test_hub_url_pins_discovery_before_camera_lookup(self):
+        camera = {
+            "id": "2",
+            "supportedResolutions": [{"width": 640, "height": 480}],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "out.csv"
+            with (
+                mock.patch.object(benchmark.discovery, "use_static_url") as use,
+                mock.patch.object(
+                    benchmark,
+                    "select_target_camera",
+                    return_value=(camera, ["640x480"]),
+                ) as select,
+                mock.patch.object(benchmark, "run_matrix", return_value=[]),
+                mock.patch.object(benchmark.BenchmarkUI, "announce"),
+                mock.patch.object(benchmark, "install_instrumentation"),
+                mock.patch.object(benchmark, "uninstall_instrumentation"),
+            ):
+                benchmark.main(
+                    [
+                        "--camera-id",
+                        "2",
+                        "--marker-area",
+                        "210x297",
+                        "--hub-url",
+                        "http://127.0.0.1:8080",
+                        "--output",
+                        str(output),
+                    ]
+                )
+        use.assert_called_once_with("http://127.0.0.1:8080")
+        select.assert_called_once()
+
+
+    def test_main_video_mode_uses_folder_and_builds_video_matrix(self):
+        captured = {}
+
+        def fake_run_matrix(runs, **kwargs):
+            captured["runs"] = runs
+            captured.update(kwargs)
+            return []
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "out.csv"
+            video = Path(directory) / "clip.avi"
+            video.write_bytes(b"x")
+            with (
+                mock.patch.object(
+                    benchmark.video_fixtures,
+                    "find_videos",
+                    return_value=[video],
+                ) as find_videos,
+                mock.patch.object(
+                    benchmark,
+                    "build_video_run_matrix",
+                    return_value=[object()],
+                ) as build_matrix,
+                mock.patch.object(
+                    benchmark, "run_matrix", side_effect=fake_run_matrix
+                ),
+                mock.patch.object(benchmark.BenchmarkUI, "announce"),
+                mock.patch.object(benchmark, "install_instrumentation"),
+                mock.patch.object(benchmark, "uninstall_instrumentation"),
+            ):
+                result = benchmark.main(
+                    [
+                        "--video",
+                        "--video-dir",
+                        directory,
+                        "--camera-id",
+                        "2",
+                        "--fit",
+                        "stretch",
+                        "--marker-area",
+                        "210x297",
+                        "--output",
+                        str(output),
+                    ]
+                )
+
+        self.assertEqual(result, 0)
+        find_videos.assert_called_once_with(directory)
+        build_matrix.assert_called_once_with(
+            [video],
+            fit="stretch",
+            camera_id="2",
+            marker_area=(210.0, 297.0),
+        )
+        self.assertEqual(captured["camera_id"], "2")
+        self.assertEqual(len(captured["runs"]), 1)
+        self.assertEqual(captured["hub_url"], None)
+        self.assertEqual(captured["recorder"].measure_video_seconds, benchmark.MEASURE_VIDEO_SECONDS)
+
+    def test_main_live_requires_marker_area(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(SystemExit):
+                benchmark.main(
+                    [
+                        "--camera-id",
+                        "2",
+                        "--output",
+                        str(Path(directory) / "out.csv"),
+                    ]
+                )
+
+    def test_main_video_passes_none_marker_area_to_use_sidecars(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "out.csv"
+            video = Path(directory) / "clip.avi"
+            video.write_bytes(b"x")
+            with (
+                mock.patch.object(
+                    benchmark.video_fixtures,
+                    "find_videos",
+                    return_value=[video],
+                ),
+                mock.patch.object(
+                    benchmark,
+                    "build_video_run_matrix",
+                    return_value=[],
+                ) as build_matrix,
+                mock.patch.object(benchmark, "run_matrix", return_value=[]),
+                mock.patch.object(benchmark.BenchmarkUI, "announce"),
+                mock.patch.object(benchmark, "install_instrumentation"),
+                mock.patch.object(benchmark, "uninstall_instrumentation"),
+            ):
+                result = benchmark.main(
+                    [
+                        "--video",
+                        "--video-dir",
+                        directory,
+                        "--output",
+                        str(output),
+                    ]
+                )
+        self.assertEqual(result, 0)
+        build_matrix.assert_called_once_with(
+            [video], fit="crop", camera_id=None, marker_area=None
+        )
+
+    def test_main_live_requires_camera_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(SystemExit):
+                benchmark.main(
+                    [
+                        "--marker-area",
+                        "210x297",
+                        "--output",
+                        str(Path(directory) / "out.csv"),
+                    ]
+                )
+
+    def test_main_video_reports_missing_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(
+                benchmark.video_fixtures,
+                "find_videos",
+                side_effect=benchmark.video_fixtures.VideoFixtureError(
+                    "video folder does not exist"
+                ),
+            ), self.assertRaises(SystemExit):
+                benchmark.main(
+                    [
+                        "--video",
+                        "--video-dir",
+                        directory,
+                        "--marker-area",
+                        "210x297",
+                        "--output",
+                        str(Path(directory) / "out.csv"),
+                    ]
+                )
+
+
+
+class InstrumentationTests(unittest.TestCase):
+    def test_install_is_idempotent_and_uninstall_restores(self):
+        recorder = benchmark.Recorder("2")
+        original = benchmark.pipeline.VisionPipeline.step
+        benchmark.install_instrumentation(recorder)
+        try:
+            wrapped = benchmark.pipeline.VisionPipeline.step
+            self.assertIsNot(wrapped, original)
+            self.assertTrue(getattr(wrapped, "_benchmark_wrapped", False))
+            benchmark.install_instrumentation(recorder)
+            self.assertIs(benchmark.pipeline.VisionPipeline.step, wrapped)
+        finally:
+            benchmark.uninstall_instrumentation()
+        self.assertIs(benchmark.pipeline.VisionPipeline.step, original)
+
+
+if __name__ == "__main__":
+    unittest.main()

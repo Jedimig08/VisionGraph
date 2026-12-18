@@ -222,5 +222,116 @@ class PoseEstimatorRefinementIntegrationTests(unittest.TestCase):
         self.assertAlmostEqual(pose.angle_deg, 4.0, delta=0.01)
 
 
+def render_marker_with_border(size, centre, outer, inner, angle):
+    frame = np.full(size, 245, dtype=np.uint8)
+    outer_corners = rotated_square(centre, outer, angle)
+    inner_corners = rotated_square(centre, inner, angle)
+    cv2.fillConvexPoly(frame, outer_corners.astype(np.int32), 20)
+    cv2.fillConvexPoly(frame, inner_corners.astype(np.int32), 235)
+    return frame
+
+
+class LocateSquareTests(unittest.TestCase):
+    def test_locate_square_in_box_without_approx(self):
+        centre = (220.4, 200.6)
+        angle = 9.0
+        truth = rotated_square(centre, 60.0, angle)
+        frame = render_marker_with_border((420, 420), centre, 60.0, 40.0, angle)
+        box = (140, 120, 170, 170)
+
+        result = subpixel_refiner.locate_square_in_box(frame, box)
+
+        self.assertTrue(result.success, result.reason)
+        self.assertLess(float(np.mean(corner_errors(result.corners, truth))), 1.5)
+
+    def test_locate_square_in_box_with_approx_and_offset(self):
+        centre = (300.2, 250.8)
+        angle = -6.0
+        truth = rotated_square(centre, 54.0, angle)
+        frame = render_marker_with_border((500, 500), centre, 54.0, 36.0, angle)
+        approx = truth + np.asarray([[1.5, -1.0], [-1.0, 1.0], [1.0, 1.5], [-1.2, -1.2]])
+        box = (230, 180, 150, 150)
+
+        result = subpixel_refiner.locate_square_in_box(frame, box, approx_corners=approx)
+
+        self.assertTrue(result.success, result.reason)
+        self.assertLess(float(np.max(corner_errors(result.corners, truth))), 2.5)
+
+    def test_locate_square_in_box_survives_cord_overlay(self):
+        centre = (220.0, 210.0)
+        angle = 4.0
+        truth = rotated_square(centre, 60.0, angle)
+        frame = render_marker_with_border((440, 440), centre, 60.0, 40.0, angle)
+        # Thin dark cord crossing one edge; should not break edge-line fit.
+        cv2.line(frame, (140, 214), (320, 198), 30, 2)
+        box = (140, 130, 170, 170)
+
+        result = subpixel_refiner.locate_square_in_box(frame, box, approx_corners=truth)
+
+        self.assertTrue(result.success, result.reason)
+        self.assertLess(float(np.max(corner_errors(result.corners, truth))), 2.5)
+
+    def test_locate_square_in_box_recovers_corner_under_cord(self):
+        centre = (220.0, 210.0)
+        angle = 0.0
+        truth = rotated_square(centre, 60.0, angle)
+        frame = render_marker_with_border((440, 440), centre, 60.0, 40.0, angle)
+        corner = tuple(np.round(truth[0]).astype(int))
+        cv2.line(frame, (corner[0] - 25, corner[1] - 5), (corner[0] + 25, corner[1] + 5), 30, 3)
+        box = (140, 130, 170, 170)
+
+        result = subpixel_refiner.locate_square_in_box(frame, box, approx_corners=truth)
+
+        self.assertTrue(result.success, result.reason)
+        self.assertLess(float(np.max(corner_errors(result.corners, truth))), 3.0)
+
+    def test_scaled_config_scales_search_and_shift(self):
+        config = subpixel_refiner.scaled_config(4.0, 5.0, base_resolution=960, target_resolution=1440)
+
+        self.assertAlmostEqual(config.search_radius_px, 6.0)
+        self.assertAlmostEqual(config.max_corner_shift_px, 7.5)
+
+
+class ConfirmBlackWhiteMarkerTests(unittest.TestCase):
+    @staticmethod
+    def render(outer, inner):
+        frame = np.full((200, 200), 245, dtype=np.uint8)
+        corners = rotated_square((100.0, 100.0), 45.0, 0.0)
+        cv2.fillConvexPoly(frame, corners.astype(np.int32), outer)
+        inner_corners = (corners - np.asarray([100.0, 100.0])) * 0.65 + np.asarray([100.0, 100.0])
+        cv2.fillConvexPoly(frame, inner_corners.astype(np.int32), inner)
+        return frame, corners
+
+    def test_confirms_dark_border_with_light_inner_square(self):
+        frame, corners = self.render(20, 235)
+
+        measured = subpixel_refiner.confirm_black_white_marker(frame, corners)
+
+        self.assertTrue(measured.confirmed, measured.reason)
+        self.assertGreater(measured.contrast, 150.0)
+
+    def test_rejects_inverted_and_all_dark_squares(self):
+        inverted, inverted_corners = self.render(235, 20)
+        dark, dark_corners = self.render(20, 20)
+
+        self.assertFalse(
+            subpixel_refiner.confirm_black_white_marker(inverted, inverted_corners).confirmed
+        )
+        self.assertFalse(
+            subpixel_refiner.confirm_black_white_marker(dark, dark_corners).confirmed
+        )
+
+
+class OrderCornersByPositionTests(unittest.TestCase):
+    def test_orders_rotated_square_statelessly(self):
+        corners = rotated_square((200.0, 200.0), 50.0, 12.0)
+        shuffled = corners[[2, 0, 3, 1]]
+        ordered = subpixel_refiner.order_corners_by_position(shuffled)
+        np.testing.assert_allclose(ordered[0], corners[0], atol=1e-6)
+        np.testing.assert_allclose(ordered[1], corners[1], atol=1e-6)
+        np.testing.assert_allclose(ordered[2], corners[2], atol=1e-6)
+        np.testing.assert_allclose(ordered[3], corners[3], atol=1e-6)
+
+
 if __name__ == "__main__":
     unittest.main()

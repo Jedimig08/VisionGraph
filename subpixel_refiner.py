@@ -71,6 +71,81 @@ class _FittedLine:
     inlier_fraction: float
 
 
+@dataclass(frozen=True)
+class MarkerContrast:
+    confirmed: bool
+    border_median: float
+    inner_median: float
+    contrast: float
+    reason: str = ""
+
+
+def confirm_black_white_marker(
+    gray,
+    corners,
+    size=64,
+    border_fraction=0.18,
+    inner_fraction=0.55,
+    min_contrast=40.0,
+    max_border_median=150.0,
+    min_inner_median=110.0,
+):
+    try:
+        image = _to_grayscale(gray)
+    except (TypeError, ValueError):
+        return MarkerContrast(False, 0.0, 0.0, 0.0, "invalid frame")
+
+    points = np.asarray(corners, dtype=np.float64)
+    if points.shape != (4, 2) or not np.isfinite(points).all():
+        return MarkerContrast(False, 0.0, 0.0, 0.0, "invalid corners")
+
+    ordered = order_corners_by_position(points).astype(np.float32)
+    destination = np.asarray(
+        [[0.0, 0.0], [size - 1, 0.0], [size - 1, size - 1], [0.0, size - 1]],
+        dtype=np.float32,
+    )
+    transform = cv2.getPerspectiveTransform(ordered, destination)
+    if transform is None:
+        return MarkerContrast(False, 0.0, 0.0, 0.0, "invalid transform")
+
+    warped = cv2.warpPerspective(
+        image,
+        transform,
+        (size, size),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=255.0,
+    )
+    axis = np.linspace(0.0, 1.0, size, dtype=np.float64)
+    xx, yy = np.meshgrid(axis, axis)
+    border = (
+        (xx < border_fraction)
+        | (xx > 1.0 - border_fraction)
+        | (yy < border_fraction)
+        | (yy > 1.0 - border_fraction)
+    )
+    inner_half = inner_fraction / 2.0
+    inner = (
+        (xx >= 0.5 - inner_half)
+        & (xx <= 0.5 + inner_half)
+        & (yy >= 0.5 - inner_half)
+        & (yy <= 0.5 + inner_half)
+    )
+    if not np.any(border) or not np.any(inner):
+        return MarkerContrast(False, 0.0, 0.0, 0.0, "invalid sample masks")
+
+    border_median = float(np.median(warped[border]))
+    inner_median = float(np.median(warped[inner]))
+    contrast = inner_median - border_median
+    if border_median > max_border_median:
+        return MarkerContrast(False, border_median, inner_median, contrast, "border not dark")
+    if inner_median < min_inner_median:
+        return MarkerContrast(False, border_median, inner_median, contrast, "inner not light")
+    if contrast < min_contrast:
+        return MarkerContrast(False, border_median, inner_median, contrast, "low contrast")
+    return MarkerContrast(True, border_median, inner_median, contrast, "")
+
+
 def _failure(reason):
     return SubpixelRefinement(success=False, reason=reason)
 
@@ -243,6 +318,117 @@ def _is_convex(points):
     )
 
 
+def _order_corners(points):
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    centre = pts.mean(axis=0)
+    angles = np.arctan2(pts[:, 1] - centre[1], pts[:, 0] - centre[0])
+    order = np.argsort(angles)
+    ordered = pts[order]
+    # Ensure positive orientation and stable start (smallest y+x).
+    if _signed_area(ordered) < 0:
+        ordered = ordered[[0, 3, 2, 1]]
+    start = int(np.argmin(ordered[:, 0] + ordered[:, 1]))
+    return np.roll(ordered, -start, axis=0)
+
+
+def _signed_area(points):
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    area = 0.0
+    for index in range(len(pts)):
+        x1, y1 = pts[index]
+        x2, y2 = pts[(index + 1) % len(pts)]
+        area += x1 * y2 - x2 * y1
+    return 0.5 * area
+
+
+def _close_square(points):
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    if pts.shape == (4, 2):
+        return _order_corners(pts)
+    if pts.shape[0] < 3:
+        return None
+    # Parallelogram closure from any 3 points: p4 = p1 + p3 - p2.
+    ordered = _order_corners(pts[:3])
+    fourth = ordered[0] + ordered[2] - ordered[1]
+    return _order_corners(np.vstack((ordered, fourth[None, :])))
+
+
+def _largest_quadrilateral(gray):
+    image = np.asarray(gray)
+    if image.ndim != 2:
+        image = _to_grayscale(image)
+    else:
+        image = np.asarray(image, dtype=np.uint8)
+    blur = cv2.GaussianBlur(image, (5, 5), 0)
+    _, binary = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    h, w = image.shape
+    contours, _ = cv2.findContours(binary, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    best = None
+    best_area = 0.0
+    for contour in contours:
+        area = abs(float(cv2.contourArea(contour)))
+        if area < 64.0 or area <= best_area:
+            continue
+        perimeter = float(cv2.arcLength(contour, True))
+        if perimeter <= 0.0:
+            continue
+        approx = cv2.approxPolyDP(contour, 0.02 * perimeter, True)
+        if len(approx) == 4 and cv2.isContourConvex(approx):
+            corners = _order_corners(approx.reshape(4, 2).astype(np.float64))
+            # Ignore degenerate quads that are basically the whole crop.
+            if (corners[:, 0].max() - corners[:, 0].min()) > w - 4 and (
+                corners[:, 1].max() - corners[:, 1].min()
+            ) > h - 4:
+                continue
+            best = corners
+            best_area = area
+            continue
+        rect = cv2.minAreaRect(contour)
+        corners = _order_corners(cv2.boxPoints(rect).astype(np.float64))
+        if (corners[:, 0].max() - corners[:, 0].min()) < 8 or (
+            corners[:, 1].max() - corners[:, 1].min()
+        ) < 8:
+            continue
+        best = corners
+        best_area = area
+    if best is not None:
+        # Inset slightly so edge samples lie inside the crop when contour touches border.
+        centre = best.mean(axis=0)
+        best = centre + (best - centre) * 0.96
+        best[:, 0] = np.clip(best[:, 0], 1.0, w - 2.0)
+        best[:, 1] = np.clip(best[:, 1], 1.0, h - 2.0)
+        return best
+    margin_x = max(4, int(w * 0.15))
+    margin_y = max(4, int(h * 0.15))
+    if w - 2 * margin_x < 8 or h - 2 * margin_y < 8:
+        return None
+    return np.asarray(
+        [
+            [margin_x, margin_y],
+            [w - margin_x - 1, margin_y],
+            [w - margin_x - 1, h - margin_y - 1],
+            [margin_x, h - margin_y - 1],
+        ],
+        dtype=np.float64,
+    )
+
+
+def scaled_config(
+    search_radius_px=2.5,
+    max_corner_shift_px=3.0,
+    base_resolution=960,
+    target_resolution=1440,
+    **overrides,
+):
+    scale = float(target_resolution) / float(base_resolution)
+    values = {
+        "search_radius_px": float(search_radius_px) * scale,
+        "max_corner_shift_px": float(max_corner_shift_px) * scale,
+    }
+    values.update(overrides)
+    return SubpixelRefinerConfig(**values)
+
+
 def refine_marker_corners(frame, corners, config=None):
     """Refine four marker corners from subpixel edge lines.
 
@@ -302,3 +488,119 @@ def refine_marker_corners(frame, corners, config=None):
         edge_rms_px=tuple(float(value) for value in edge_errors),
         max_corner_shift_px=max_shift,
     )
+
+
+def locate_square_in_box(gray, box, approx_corners=None, config=None):
+    """Locate a marker's outer black-square corners inside a frame box.
+
+    `box` is (x, y, width, height) in frame coordinates. `approx_corners`, when
+    provided, are 4 frame coordinates used as the initial edge locations. The
+    returned corners are in frame coordinates.
+    """
+    config = SubpixelRefinerConfig() if config is None else config
+    if not isinstance(config, SubpixelRefinerConfig):
+        raise TypeError("config must be a SubpixelRefinerConfig")
+    try:
+        image = _to_grayscale(gray)
+    except (TypeError, ValueError):
+        return _failure("invalid frame")
+
+    if box is None or len(box) != 4:
+        return _failure("invalid box")
+    x, y, width, height = (int(round(value)) for value in box)
+    h, w = image.shape
+    x0 = max(0, min(x, w - 1))
+    y0 = max(0, min(y, h - 1))
+    x1 = max(x0 + 2, min(x + width, w))
+    y1 = max(y0 + 2, min(y + height, h))
+    crop = image[y0:y1, x0:x1]
+    if crop.shape[0] < 8 or crop.shape[1] < 8:
+        return _failure("box too small")
+
+    configs = [config]
+    wider = SubpixelRefinerConfig(
+        enabled=config.enabled,
+        samples_per_edge=max(config.samples_per_edge, 32),
+        search_radius_px=max(config.search_radius_px, 5.0),
+        scan_step_px=config.scan_step_px,
+        min_gradient=max(5.0, config.min_gradient * 0.7),
+        min_inliers_per_edge=min(4, config.min_inliers_per_edge),
+        max_fit_error_px=max(config.max_fit_error_px, 2.0),
+        max_corner_shift_px=max(config.max_corner_shift_px, 8.0),
+        edge_margin=config.edge_margin,
+        min_edge_length_px=config.min_edge_length_px,
+    )
+    if wider != config:
+        configs.append(wider)
+
+    candidates = []
+    if approx_corners is None:
+        base = _largest_quadrilateral(crop)
+        if base is None:
+            return _failure("no quadrilateral found")
+        centre = base.mean(axis=0)
+        for scale in (0.96, 1.0, 0.92, 0.88, 1.04):
+            cand = centre + (base - centre) * scale
+            cand[:, 0] = np.clip(cand[:, 0], 2.0, crop.shape[1] - 3.0)
+            cand[:, 1] = np.clip(cand[:, 1], 2.0, crop.shape[0] - 3.0)
+            candidates.append(cand)
+    else:
+        approx = np.asarray(approx_corners, dtype=np.float64).reshape(-1, 2)
+        approx = approx - np.asarray([x0, y0], dtype=np.float64)
+        if approx.shape[0] != 4:
+            approx = _close_square(approx)
+        if approx is None or approx.shape != (4, 2):
+            return _failure("invalid approx corners")
+        approx = _order_corners(approx)
+        approx[:, 0] = np.clip(approx[:, 0], 2.0, crop.shape[1] - 3.0)
+        approx[:, 1] = np.clip(approx[:, 1], 2.0, crop.shape[0] - 3.0)
+        candidates.append(approx)
+
+    best = None
+    for cfg in configs:
+        for approx in candidates:
+            current = approx
+            result = None
+            for _ in range(4):
+                result = refine_marker_corners(crop, current, cfg)
+                if not result.success or result.corners is None:
+                    break
+                next_corners = np.asarray(result.corners, dtype=np.float64)
+                if np.linalg.norm(next_corners - current) < 0.05:
+                    current = next_corners
+                    break
+                current = next_corners
+            if result is not None and result.success and result.corners is not None:
+                return SubpixelRefinement(
+                    success=True,
+                    corners=np.asarray(current, dtype=np.float64) + np.asarray([x0, y0], dtype=np.float64),
+                    rms_error_px=result.rms_error_px,
+                    edge_rms_px=result.edge_rms_px,
+                    max_corner_shift_px=result.max_corner_shift_px,
+                    reason="",
+                )
+            if result is not None:
+                best = result
+
+    return best if best is not None else _failure("no quadrilateral found")
+
+
+def order_corners_by_position(corners):
+    """Order 4 corners statelessly by image position.
+
+    Returns corners in order: TL, TR, BR, BL.
+    """
+    pts = np.asarray(corners, dtype=np.float64).reshape(-1, 2)
+    if pts.shape != (4, 2) or not np.isfinite(pts).all():
+        raise ValueError("corners must be a finite (4, 2) array")
+    sums = pts[:, 0] + pts[:, 1]
+    diffs = pts[:, 1] - pts[:, 0]
+    tl = pts[int(np.argmin(sums))]
+    br = pts[int(np.argmax(sums))]
+    tr = pts[int(np.argmin(diffs))]
+    bl = pts[int(np.argmax(diffs))]
+    ordered = np.asarray([tl, tr, br, bl], dtype=np.float64)
+    # Guard against degenerate duplicate picks by falling back to geometric order.
+    if len(np.unique(np.round(ordered, 6), axis=0)) != 4:
+        ordered = _order_corners(pts)
+    return ordered
