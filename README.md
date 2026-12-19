@@ -34,29 +34,35 @@ Phone running CommandHub
 
 ## Run
 
-Install dependencies with `python -m pip install -r requirements.txt`. Camera,
-resolution, and FPS come from command-line arguments; discovery uses mDNS unless
-`--hub-url` pins the CommandHub.
+Install dependencies with `python -m pip install -r requirements.txt`; live
+H.264 streaming needs the `av` (PyAV) and `websockets` packages in that file.
+Camera, resolution, and FPS come from command-line arguments; discovery uses
+mDNS unless `--hub-url` pins the CommandHub.
 
 PC window:
 
 ```
-python visiongraph.py --sink render --source mjpeg \
+python visiongraph.py --sink render \
   --hub-url http://192.168.1.67:8080 --camera-id 2 --res 640x480 --fps 2 \
   --marker-area 600x400 --limit-scale 2 --warning-scale 1.8
 ```
+
+Live camera paths use CommandHub's H.264 WebSocket (`--source h264`) by default.
+`--bitrate` sets the requested H.264 bitrate in bits per second (default
+`8000000`), and `--fps` must be a positive integer because CommandHub parses it
+as an integer. Pass `--source mjpeg` to use the multipart MJPEG `/stream/{id}`
+fallback without PyAV.
 
 Press `f` to toggle fullscreen, `c` to confirm a ready calibration and lock it,
 `r` to clear the lock and marker history and recalibrate, `v` to toggle between
 the full camera frame and the calibrated area, or `q` to quit. The calibrated
 area is shown by default. If the stream drops, the source reconnects every three
 seconds. On the phone the same pipeline runs headless as
-`python visiongraph.py --sink json --output <state.json>` and is spawned by
-`termux_web.py`; see `termux/README.md`.
+`python visiongraph.py --sink json --output <state.json>` over H.264 by default
+and is spawned by `termux_web.py`; see `termux/README.md`.
 
-`--debug-frames PATH` additionally publishes an annotated JPEG (`--debug-width`
-to downscale, default 640) that the phone viewer serves at `/debug/snapshot.jpg`.
-It is off by default.
+`--debug-frames PATH` additionally writes an annotated JPEG locally (`--debug-width`
+to downscale, default 640). It is off by default; the phone viewer is text-only.
 
 There are three detection modes:
 
@@ -85,8 +91,9 @@ seconds it exits with an error. `--debug-roi` draws candidates, ArUco carriage
 seed, black/white confirmation, size rejects, ROI boxes, and refined corners on
 the debug JPEG and render window.
 On the phone, set `ROI_DETECTION=1`, `PREVIOUS_WITH_ROI=1` or
-`GEOMETRIC_DETECTION=1`, `MARKER_SIZE_RATIO=1.8`, `ROI_DEBUG=1`, and
-`DEBUG_FRAMES=1` in `~/.config/visiongraph/termux_service.conf`.
+`GEOMETRIC_DETECTION=1`, `MARKER_SIZE_RATIO=1.8`, and `ROI_DEBUG=1` in
+`~/.config/visiongraph/termux_service.conf`. Set `SOURCE=mjpeg` there to use
+the MJPEG fallback instead of H.264.
 
 At startup, supply the marker-area size with `--marker-area WxH` in mm (e.g.
 `600x400`). The marker area is the region bounded by the four corner markers; it
@@ -110,52 +117,82 @@ orange. A carriage pose outside either area is flagged on screen.
 ## Realtime Benchmark
 
 `benchmark.py` measures the real `visiongraph.py --sink json` path against the
-live CommandHub MJPEG stream. It requires an explicit camera and marker area,
-discovers every advertised >=640x480 resolution for that camera at runtime, and
-tests all three detection modes (`previous`, `previous-with-ROI`, `geometric`)
-at 30 FPS. Each run is timed for exactly 10 seconds after calibration.
+live CommandHub H.264 stream (`--source mjpeg` selects the MJPEG fallback). It
+requires an explicit camera and marker area, discovers every advertised
+>=640x480 resolution for that camera at runtime, and tests all three detection
+modes (`previous`, `previous-with-ROI`, `geometric`) at 30 FPS. Each run is
+timed for exactly 10 seconds after calibration.
 
 ```
 python benchmark.py --camera-id 2 --marker-area 210x297 \
-  [--hub-url http://127.0.0.1:8080] [--output /sdcard/Download/visiongraph_benchmark.csv]
+  [--source h264|mjpeg] [--bitrate 8000000] [--hub-url http://127.0.0.1:8080] \
+  [--output /sdcard/Download/visiongraph_benchmark.csv]
 ```
 
 Rows are appended to the CSV as each run finishes (default
 `/sdcard/Download/visiongraph_benchmark.csv`), and progress, PASS/FAIL lines,
-and a summary are printed with only the standard library. `--calibration-timeout`
-(default 60 seconds) bounds how long a run may spend calibrating before it is
-marked failed and the matrix continues.
+and a summary are printed with only the standard library. The CSV keeps
+`source=camera|video` and adds `stream_source=h264|mjpeg|video`.
+`--calibration-timeout` (default 60 seconds) bounds how long a run may spend
+calibrating before it is marked failed and the matrix continues.
 
 ## Local Video Fixtures
 
 Recordings let the detection and benchmark checks run without the phone in the
-loop. `record_video.py` records a CommandHub camera at its highest advertised
-resolution (30 s at 30 FPS by default) into the local `videos/` folder:
+loop. `record_video.py` records a CommandHub camera over H.264 by default
+(`--source mjpeg` selects the fallback) at its highest advertised resolution
+(30 s at 30 FPS by default) into the local `videos/` folder:
 
 ```
 python record_video.py --camera-id 2 --marker-area 600x400 \
+  [--source h264|mjpeg] [--bitrate 8000000] \
   [--hub-url http://192.168.1.67:8080] [--seconds 30] [--fps 30] [--res 1280x720]
 ```
 
-For each clip it writes a JSON sidecar listing the recorded marker area and
-every advertised resolution plus a plain `camera<id>_resolutions.txt` list.
+For each clip it writes a JSON sidecar listing the recorded marker area, stream
+source, bitrate, and every advertised resolution, plus a plain
+`camera<id>_resolutions.txt` list.
 `--video-dir` or `VISIONGRAPH_VIDEO_DIR` overrides the default `<repo>/videos/`
 folder. Recordings and sidecars stay local: `videos/` and video extensions are
 gitignored and must not be committed.
 
-Run the untimed detection checks over every clip in the folder, every eligible
-resolution (`>=640x480` and no larger than the recording), and all three
-detection modes. The marker area comes from each clip's sidecar by default;
-`--marker-area` overrides it for every clip:
+To record on the phone instead of the PC, add `--phone`:
 
 ```
-python video_detection_test.py [--marker-area 600x400] [--modes previous previous-with-ROI geometric]
+python record_video.py --phone --camera-id 2 --marker-area 600x400 \
+  [--seconds 30] [--fps 30] [--res 1280x720] \
+  [--phone visiongraph-phone] [--phone-port 8022]
 ```
 
-The checks exit non-zero if calibration is not reached and confirmed, if marker
-`4` or a valid pose is missing on more than `--min-coverage` (default 80%) of
-calibrated live frames, or if a ROI mode scans the full frame again. They assert
-no timing values.
+Termux records the H.264 stream over its loopback CommandHub, remuxes the raw
+Annex B stream to MP4 with `ffmpeg -c:v copy`, and writes the sidecar and
+resolution list locally on the phone. The PC streams progress over SSH, pauses
+`visiongraph-service` for the recording (restarting it afterward), copies the
+clip, sidecar, and list into `--video-dir` with `scp`, and removes the phone's
+temporary recording directory (`--keep-phone-files` keeps it). `--phone` requires
+`--source h264` and `--codec auto`; `--phone-dir` overrides the phone checkout
+(default `~/VisionGraph`). Playback timing follows the phone's frame arrival
+times, so clips keep the realtime recording length even when CommandHub delivers
+fewer frames than requested at high resolutions. Termux needs `ffmpeg`, `ffprobe`,
+and `websockets`, installed by `termux/install.sh`.
+
+Run the functional detection checks over every clip in the folder, every
+eligible resolution (`>=640x480` and no larger than the recording), and all
+three detection modes. The marker area comes from each clip's sidecar by
+default; `--marker-area` overrides it for every clip:
+
+```
+python video_detection_test.py [--marker-area 600x400] [--modes previous previous-with-ROI geometric] \
+  [--measure-video-seconds 8]
+```
+
+Each case stops after an 8 second video-time measurement window once calibration
+is active (or after ROI bootstrap). Progress redraws live in a terminal and is
+flushed every few seconds when output is piped. The checks exit non-zero if
+calibration is not reached and confirmed, if the clip ends before the window
+completes, if marker `4` or a valid pose is missing on more than
+`--min-coverage` (default 80%) of calibrated live frames, or if a ROI mode scans
+the full frame again. They assert no timing values.
 
 For performance, add `--video` to `benchmark.py`:
 
@@ -173,6 +210,28 @@ timestamps advance deterministically with the video frame clock. `--fit crop`
 stretch` resizes without cropping. `visiongraph.py --source video --video PATH
 [--res WxH] [--fit crop|stretch]` replays a single clip using its sidecar marker
 area unless `--marker-area` is supplied.
+
+## Remote Server Runs
+
+`remote_run.py` syncs the working tree and `videos/` to an SSH host, provisions
+a dedicated headless Python environment from `requirements-server.txt`, and runs
+either the video detection checks or the video benchmark there. Launcher options
+come before the action; arguments after the action are passed through:
+
+```
+python remote_run.py [--host zetoserver] [--remote-dir ~/VisionGraph] \
+  [--output videos/benchmark.csv] [--skip-videos] [--skip-sync] \
+  [--reinstall] [--identity KEY] [--dry-run] detection [video_detection_test.py args...]
+python remote_run.py benchmark [benchmark.py --video args...]
+```
+
+`detection` is the default action. When run from an interactive terminal, SSH
+allocates a remote TTY so progress redraws live; piped output receives flushed
+periodic updates instead. Benchmark runs always use `--video` and write their
+CSV on the server first, then copy it back to the local `--output` path. Use
+`--dry-run` to inspect every SSH and rsync command without executing them.
+Server auth uses the normal SSH config or agent; `--identity` adds an explicit
+key.
 
 ## Manual Carriage Control
 
@@ -231,8 +290,9 @@ the lock and recollects calibration observations at any time.
 The app tries higher resolutions if calibration remains incomplete and never
 lowers resolution automatically. Requested FPS is reduced only when the stream
 is persistently running slowly. Camera controls such as autofocus, exposure,
-and buffer size belong to CommandHub: this client only reads its MJPEG stream,
-so it cannot lock them.
+and buffer size belong to CommandHub: this client only reads its camera stream
+(H.264 WebSocket by default, MJPEG with `--source mjpeg`), so it cannot lock
+them.
 
 Run tests with `python -m unittest discover -s tests`.
 
@@ -244,10 +304,14 @@ This client expects CommandHub to expose these HTTP endpoints:
   include `id`; camera scoring also uses `facing`, `type`, and `isPhysical`,
   while resolution selection uses `supportedResolutions`, an array of objects
   with integer `width` and `height` fields.
-- `GET /stream/{id}?res={width}x{height}&fps={fps}` returns a live video stream
-  readable by OpenCV. The client starts at 15 FPS and may lower its FPS
+- `GET /stream/{id}?res={width}x{height}&fps={fps}` returns a live MJPEG stream
+  used by `--source mjpeg`. The client starts at 15 FPS and may lower its FPS
   request when the stream is persistently slow; it keeps the selected
   resolution.
+- `WS /h264-ws/{id}?res={width}x{height}&fps={fps}&bitrate={bits_per_second}`
+  returns the default live H.264 stream as binary WebSocket messages: an initial
+  SPS/PPS payload followed by encoded NAL chunks. `fps` must be an integer and
+  `bitrate` is an integer in bits per second.
 
 The CommandHub URL is discovered over local zeroconf HTTP service discovery or
 loaded from `~/.config/visiongraph/last_hub_url`. This documents the client-side

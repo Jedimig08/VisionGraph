@@ -1,7 +1,8 @@
-"""Record a local VisionGraph test clip from CommandHub's MJPEG stream.
+"""Record a local VisionGraph test clip from CommandHub's live camera stream.
 
-The clip is written at the camera's highest advertised resolution by default
-and saved with a JSON sidecar containing every resolution that camera
+The clip is read from the H.264 WebSocket by default (``--source mjpeg`` keeps
+the MJPEG stream), written at the camera's highest advertised resolution by
+default, and saved with a JSON sidecar containing every resolution that camera
 advertises.  The folder is local-only and ignored by git.
 """
 
@@ -20,6 +21,7 @@ import cv2
 import argv_config
 import camera_select
 import discovery
+import phone_record
 import setup_config
 import sources
 import video_fixtures
@@ -63,6 +65,18 @@ def build_parser():
         help=f"recording frame rate (default {DEFAULT_FPS:g})",
     )
     parser.add_argument(
+        "--source",
+        choices=["h264", "mjpeg"],
+        default="h264",
+        help="live camera stream type (default h264)",
+    )
+    parser.add_argument(
+        "--bitrate",
+        type=int,
+        default=camera_select.DEFAULT_H264_BITRATE,
+        help="H.264 target bitrate in bits per second",
+    )
+    parser.add_argument(
         "--res",
         help="resolution to request; default is the camera's highest advertised",
     )
@@ -85,7 +99,38 @@ def build_parser():
             f"{DEFAULT_OUTPUT_DIR})"
         ),
     )
-    parser.add_argument("--hub-url", help="CommandHub base URL (skips mDNS)")
+    parser.add_argument(
+        "--hub-url", help="CommandHub base URL (skips mDNS)"
+    )
+    parser.add_argument(
+        "--phone",
+        nargs="?",
+        const=phone_record.DEFAULT_PHONE_HOST,
+        metavar="SSH_HOST",
+        help=(
+            "record on the Termux phone over SSH and copy the clip back to "
+            "this PC (default host visiongraph-phone); the phone viewer is "
+            "paused while recording and restarted afterward"
+        ),
+    )
+    parser.add_argument(
+        "--phone-dir",
+        default=phone_record.DEFAULT_PHONE_DIR,
+        help=(
+            f"VisionGraph directory on the phone "
+            f"(default {phone_record.DEFAULT_PHONE_DIR})"
+        ),
+    )
+    parser.add_argument(
+        "--phone-port",
+        type=int,
+        help="optional SSH/scp port for the phone (default uses SSH config)",
+    )
+    parser.add_argument(
+        "--keep-phone-files",
+        action="store_true",
+        help="leave the recorded clip and metadata on the phone after copying",
+    )
     return parser
 
 
@@ -93,6 +138,20 @@ def _validate_numbers(parser, args):
     for name, value in (("--seconds", args.seconds), ("--fps", args.fps)):
         if not math.isfinite(float(value)) or float(value) <= 0:
             parser.error(f"{name} must be a positive finite number")
+    if args.bitrate <= 0:
+        parser.error("--bitrate must be a positive integer")
+    if args.source == "h264":
+        try:
+            camera_select.validate_h264_fps(args.fps)
+        except ValueError as exc:
+            parser.error(str(exc))
+    if getattr(args, "phone", None):
+        if args.source != "h264":
+            parser.error("--phone records the H.264 stream; use --source h264")
+        if args.codec != "auto":
+            parser.error(
+                "--phone remuxes H.264 without re-encoding; use --codec auto"
+            )
 
 
 def _camera_resolutions(camera):
@@ -184,6 +243,12 @@ def _camera_summary(camera):
 
 
 def record(args):
+    if getattr(args, "phone", None):
+        try:
+            local_video_dir = video_fixtures.resolve_video_dir(args.video_dir)
+        except (OSError, ValueError) as exc:
+            raise RecordingError(f"invalid video folder: {exc}") from exc
+        return phone_record.record_on_phone(args, local_video_dir)
     if args.hub_url:
         discovery.use_static_url(args.hub_url)
     cameras = camera_select.get_cameras()
@@ -200,16 +265,29 @@ def record(args):
     fps = float(args.fps)
     target_frames = max(1, int(round(float(args.seconds) * fps)))
 
-    stream_url = camera_select.stream_url(camera, requested[0], requested[1], fps)
+    if args.source == "h264":
+        try:
+            stream_url = camera_select.h264_url(
+                camera, requested[0], requested[1], fps, args.bitrate
+            )
+            sources.require_h264_dependencies()
+        except (RuntimeError, ValueError) as exc:
+            raise RecordingError(str(exc)) from exc
+        source_label = f"H.264 at {args.bitrate} bps"
+        source = sources.H264WebSocketSource(stream_url)
+    else:
+        stream_url = camera_select.stream_url(
+            camera, requested[0], requested[1], fps
+        )
+        source_label = "MJPEG"
+        source = sources.MjpegSource(stream_url)
     print(
         f"Recording camera {camera['id']} "
         f"({camera.get('facing')} {camera.get('type')}) at {requested_text} "
-        f"@{fps:g} fps for {args.seconds:g}s ({target_frames} frames), "
-        f"marker area {marker_text} mm"
+        f"@{fps:g} fps over {source_label} for {args.seconds:g}s "
+        f"({target_frames} frames), marker area {marker_text} mm"
     )
     print(f"Connecting to {stream_url}...")
-
-    source = sources.MjpegSource(stream_url)
     writer = None
     video_path = None
     frames_written = 0
@@ -306,6 +384,8 @@ def record(args):
         "supported_resolutions": [
             video_fixtures.format_resolution(res) for res in supported
         ],
+        "source": args.source,
+        "bitrate": int(args.bitrate) if args.source == "h264" else None,
         "codec": codec,
         "interrupted": interrupted,
         "recorded_at": datetime.datetime.now(

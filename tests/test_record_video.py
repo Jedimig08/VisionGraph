@@ -67,6 +67,18 @@ class RecordVideoTests(unittest.TestCase):
         with mock.patch.object(
             record_video.camera_select, "get_cameras", return_value=CAMERAS
         ), mock.patch.object(
+            record_video.camera_select,
+            "h264_url",
+            return_value="ws://hub/h264-ws/2?res=640x480&fps=10&bitrate=8000000",
+        ), mock.patch.object(
+            record_video.camera_select,
+            "stream_url",
+            return_value="http://hub/stream/2",
+        ), mock.patch.object(
+            record_video.sources, "require_h264_dependencies"
+        ), mock.patch.object(
+            record_video.sources, "H264WebSocketSource", return_value=fake
+        ), mock.patch.object(
             record_video.sources, "MjpegSource", return_value=fake
         ):
             return record_video.record(args)
@@ -91,6 +103,8 @@ class RecordVideoTests(unittest.TestCase):
             self.assertEqual(metadata["frames"], 2)
             self.assertEqual(metadata["target_frames"], 2)
             self.assertEqual(metadata["codec"], "MJPG")
+            self.assertEqual(metadata["source"], "h264")
+            self.assertEqual(metadata["bitrate"], 8000000)
             self.assertEqual(
                 metadata["marker_area"],
                 {"width": 600.0, "height": 400.0},
@@ -203,6 +217,131 @@ class RecordVideoTests(unittest.TestCase):
                     "/tmp/videos",
                 ]
             )
+
+    def test_mjpeg_fallback_is_optional(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeSource(size=(640, 480), frames=10)
+            args = record_video.build_parser().parse_args(
+                [
+                    "--camera-id",
+                    "2",
+                    "--seconds",
+                    "0.2",
+                    "--fps",
+                    "10",
+                    "--codec",
+                    "mjpg",
+                    "--marker-area",
+                    "600x400",
+                    "--video-dir",
+                    tmp,
+                    "--source",
+                    "mjpeg",
+                ]
+            )
+            with (
+                mock.patch.object(
+                    record_video.camera_select,
+                    "get_cameras",
+                    return_value=CAMERAS,
+                ),
+                mock.patch.object(
+                    record_video.camera_select,
+                    "stream_url",
+                    return_value="http://hub/stream/2",
+                ) as stream_url,
+                mock.patch.object(
+                    record_video.camera_select, "h264_url"
+                ) as h264_url,
+                mock.patch.object(
+                    record_video.sources, "require_h264_dependencies"
+                ) as require,
+                mock.patch.object(
+                    record_video.sources, "MjpegSource", return_value=fake
+                ) as mjpeg,
+                mock.patch.object(
+                    record_video.sources, "H264WebSocketSource"
+                ) as h264,
+            ):
+                self.assertEqual(record_video.record(args), 0)
+            stream_url.assert_called_once_with(mock.ANY, 640, 480, 10.0)
+            mjpeg.assert_called_once_with("http://hub/stream/2")
+            h264_url.assert_not_called()
+            require.assert_not_called()
+            h264.assert_not_called()
+            video = next(Path(tmp).glob("*.avi"))
+            metadata = json.loads(
+                video.with_suffix(".json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(metadata["source"], "mjpeg")
+            self.assertIsNone(metadata["bitrate"])
+
+    def test_h264_url_receives_bitrate_and_integer_fps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeSource(size=(640, 480), frames=10)
+            args = self.parse(tmp, bitrate="12000000")
+            with (
+                mock.patch.object(
+                    record_video.camera_select,
+                    "get_cameras",
+                    return_value=CAMERAS,
+                ),
+                mock.patch.object(
+                    record_video.camera_select,
+                    "h264_url",
+                    return_value="ws://hub/h264-ws/2",
+                ) as h264_url,
+                mock.patch.object(
+                    record_video.sources, "require_h264_dependencies"
+                ) as require,
+                mock.patch.object(
+                    record_video.sources,
+                    "H264WebSocketSource",
+                    return_value=fake,
+                ),
+            ):
+                self.assertEqual(record_video.record(args), 0)
+            camera, width, height, fps, bitrate = h264_url.call_args.args
+            self.assertEqual(camera["id"], "2")
+            self.assertEqual(
+                (width, height, fps, bitrate),
+                (640, 480, 10.0, 12000000),
+            )
+            require.assert_called_once_with()
+
+    def test_non_integer_h264_fps_and_nonpositive_bitrate_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            common = [
+                "--camera-id",
+                "2",
+                "--seconds",
+                "0.2",
+                "--fps",
+                "15.5",
+                "--marker-area",
+                "600x400",
+                "--video-dir",
+                tmp,
+            ]
+            with self.assertRaises(SystemExit):
+                record_video.main(common)
+            with self.assertRaises(SystemExit):
+                record_video.main(
+                    [
+                        "--camera-id",
+                        "2",
+                        "--seconds",
+                        "0.2",
+                        "--fps",
+                        "10",
+                        "--bitrate",
+                        "0",
+                        "--marker-area",
+                        "600x400",
+                        "--video-dir",
+                        tmp,
+                    ]
+                )
 
     def test_frame_for_writer_resizes(self):
         frame = np.zeros((48, 64, 3), dtype=np.uint8)

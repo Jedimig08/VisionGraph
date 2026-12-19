@@ -6,7 +6,9 @@ It only performs selection; the MJPEG stream is read in ``sources``.
 """
 
 import json
+import math
 import time
+import urllib.parse
 import urllib.request
 
 import discovery
@@ -14,6 +16,7 @@ import discovery
 MODERATE_FPS = 15
 MODERATE_WIDTH = 640
 MODERATE_HEIGHT = 480
+DEFAULT_H264_BITRATE = 8_000_000
 HUB_HTTP_TIMEOUT_SECONDS = 5.0
 HUB_RETRY_SECONDS = 3.0
 
@@ -121,3 +124,64 @@ def choose_resolution_steps(camera, width=MODERATE_WIDTH, height=MODERATE_HEIGHT
 def stream_url(camera, width=MODERATE_WIDTH, height=MODERATE_HEIGHT, fps=MODERATE_FPS):
     """Build the camera stream URL for the selected camera and resolution."""
     return f"{discovery.app_url()}/stream/{camera['id']}?res={width}x{height}&fps={fps:g}"
+
+
+def validate_h264_fps(fps):
+    """Return a positive integer FPS, or raise if CommandHub would round it."""
+    try:
+        value = float(fps)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "H.264 FPS must be a positive integer because CommandHub parses "
+            f"fps as an integer; got {fps!r}"
+        ) from exc
+    if not math.isfinite(value) or value <= 0 or value != int(value):
+        raise ValueError(
+            "H.264 FPS must be a positive integer because CommandHub parses "
+            f"fps as an integer; got {fps!r}"
+        )
+    return int(value)
+
+
+def validate_bitrate(bitrate):
+    """Return a positive integer bitrate, or raise."""
+    try:
+        value = int(bitrate)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"H.264 bitrate must be a positive integer; got {bitrate!r}"
+        ) from exc
+    if value <= 0 or (isinstance(bitrate, float) and not bitrate.is_integer()):
+        raise ValueError(
+            f"H.264 bitrate must be a positive integer; got {bitrate!r}"
+        )
+    return value
+
+
+def h264_url(
+    camera,
+    width=MODERATE_WIDTH,
+    height=MODERATE_HEIGHT,
+    fps=MODERATE_FPS,
+    bitrate=DEFAULT_H264_BITRATE,
+):
+    """Build the CommandHub H.264 WebSocket URL for a camera."""
+    rate = validate_h264_fps(fps)
+    rate_bits = validate_bitrate(bitrate)
+    parts = urllib.parse.urlsplit(discovery.app_url())
+    scheme = {
+        "http": "ws",
+        "https": "wss",
+        "ws": "ws",
+        "wss": "wss",
+    }.get(parts.scheme.lower(), "ws")
+    camera_id = urllib.parse.quote(str(camera["id"]), safe="")
+    path = f"{parts.path.rstrip('/')}/h264-ws/{camera_id}"
+    query = urllib.parse.urlencode(
+        {
+            "res": f"{int(width)}x{int(height)}",
+            "fps": rate,
+            "bitrate": rate_bits,
+        }
+    )
+    return urllib.parse.urlunsplit((scheme, parts.netloc, path, query, ""))

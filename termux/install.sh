@@ -32,6 +32,33 @@ fi
 
 python3 -m pip install flask
 
+if ! python3 -c 'import av' >/dev/null 2>&1; then
+    echo "Installing PyAV (FFmpeg bindings) for H.264 camera streaming..."
+    pkg update -y || true
+    if pkg install -y ffmpeg pkg-config clang && python3 -m pip install av; then
+        echo "PyAV installed."
+    else
+        echo "WARNING: PyAV installation failed on Termux." >&2
+        echo "H.264 streaming will be unavailable; set SOURCE=mjpeg in" >&2
+        echo "$HOME/.config/visiongraph/termux_service.conf or pass --source mjpeg." >&2
+    fi
+fi
+
+if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+    echo "Installing ffmpeg for phone-side H.264 recording..."
+    pkg update -y || true
+    if ! pkg install -y ffmpeg; then
+        echo "WARNING: ffmpeg installation failed on Termux." >&2
+        echo "Phone-side recording with record_video.py --phone needs ffmpeg." >&2
+    fi
+fi
+
+if ! python3 -c 'import websockets' >/dev/null 2>&1; then
+    if ! python3 -m pip install websockets; then
+        echo "WARNING: websockets installation failed on Termux." >&2
+    fi
+fi
+
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 REPO_ROOT=$(dirname "$SCRIPT_DIR")
 TARGET_DIR=${VISIONGRAPH_DIR:-$HOME/VisionGraph}
@@ -52,6 +79,14 @@ if not hasattr(cv2, "aruco"):
     raise SystemExit("cv2.aruco is missing: install an OpenCV build with contrib modules")
 print("aruco available")
 print("flask", flask.__version__)
+try:
+    import av
+    import websockets
+except ImportError as error:
+    print(f"H.264 dependencies missing ({error}); use SOURCE=mjpeg as a fallback")
+else:
+    print("av", av.__version__)
+    print("websockets", websockets.__version__)
 PY
 
 install -m 0755 "$REPO_ROOT/termux/visiongraph-service.sh" "$PREFIX/bin/visiongraph-service"
@@ -59,7 +94,7 @@ mkdir -p "$HOME/.termux/boot" "$HOME/.config/visiongraph"
 install -m 0755 "$REPO_ROOT/termux/boot.sh" "$HOME/.termux/boot/visiongraph"
 CONFIG_FILE="$HOME/.config/visiongraph/termux_service.conf"
 if [ ! -f "$CONFIG_FILE" ]; then
-    printf 'WIDTH=600\nHEIGHT=400\nFPS=2\nCAMERA_ID=\nRES=\nHOST=127.0.0.1\nPORT=5000\nDEBUG_FRAMES=0\nDEBUG_WIDTH=640\nROI_DETECTION=0\nPREVIOUS_WITH_ROI=0\nGEOMETRIC_DETECTION=0\nMARKER_SIZE_RATIO=1.8\nROI_DEBUG=0\n' > "$CONFIG_FILE"
+    printf 'WIDTH=600\nHEIGHT=400\nFPS=2\nCAMERA_ID=\nRES=\nHOST=127.0.0.1\nPORT=5000\nSOURCE=h264\nROI_DETECTION=0\nPREVIOUS_WITH_ROI=0\nGEOMETRIC_DETECTION=0\nMARKER_SIZE_RATIO=1.8\nROI_DEBUG=0\n' > "$CONFIG_FILE"
 fi
 
 echo "VisionGraph Termux files installed in $TARGET_DIR"

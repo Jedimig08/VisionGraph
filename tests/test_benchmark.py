@@ -213,9 +213,34 @@ class ArgvMappingTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--sink") + 1], "json")
         self.assertEqual(argv[argv.index("--output") + 1], "/tmp/state.json")
         self.assertEqual(argv[argv.index("--camera-id") + 1], "2")
+        self.assertEqual(argv[argv.index("--source") + 1], "h264")
         self.assertEqual(argv[argv.index("--res") + 1], "640x480")
         self.assertEqual(argv[argv.index("--fps") + 1], "30")
         self.assertEqual(argv[argv.index("--marker-area") + 1], "210x297")
+        self.assertEqual(argv[argv.index("--bitrate") + 1], "8000000")
+
+    def test_mjpeg_source_omits_bitrate(self):
+        argv = benchmark.build_argv(
+            make_run("previous"),
+            "2",
+            (210.0, 297.0),
+            "/tmp/state.json",
+            source="mjpeg",
+        )
+        self.assertEqual(argv[argv.index("--source") + 1], "mjpeg")
+        self.assertNotIn("--bitrate", argv)
+
+    def test_h264_source_forwards_custom_bitrate(self):
+        argv = benchmark.build_argv(
+            make_run("previous"),
+            "2",
+            (210.0, 297.0),
+            "/tmp/state.json",
+            source="h264",
+            bitrate=12000000,
+        )
+        self.assertEqual(argv[argv.index("--source") + 1], "h264")
+        self.assertEqual(argv[argv.index("--bitrate") + 1], "12000000")
 
 
 class MatrixTests(unittest.TestCase):
@@ -349,6 +374,8 @@ class FinalizeTests(unittest.TestCase):
         self.assertAlmostEqual(row["step_median_ms"], 10.0)
         self.assertGreater(row["achieved_fps"], 0.0)
         self.assertEqual(row["failure_reason"], "")
+        self.assertEqual(row["source"], "camera")
+        self.assertEqual(row["stream_source"], "h264")
 
     def test_fail_when_calibration_never_completes(self):
         _, recorder = self.make_recorder()
@@ -433,9 +460,56 @@ class RunMatrixTests(unittest.TestCase):
             self.assertEqual(
                 [row["status"] for row in rows], ["PASS", "FAIL", "PASS"]
             )
+            self.assertEqual(
+                [row["stream_source"] for row in rows],
+                ["h264", "h264", "h264"],
+            )
             self.assertEqual(len(calls), 3)
+            self.assertEqual(calls[0][calls[0].index("--source") + 1], "h264")
+            self.assertEqual(calls[0][calls[0].index("--bitrate") + 1], "8000000")
             with path.open(newline="", encoding="utf-8") as handle:
                 self.assertEqual(len(list(csv.DictReader(handle))), 3)
+
+    def test_stream_source_and_bitrate_are_forwarded(self):
+        clock = FakeClock()
+        recorder = benchmark.Recorder(
+            "2", measure_seconds=10, calibration_timeout=60, clock=clock
+        )
+        run = make_run("previous")
+        calls = []
+
+        def fake_main(argv):
+            calls.append(argv)
+            state = recorder.state
+            state.begin(0.0)
+            state.read_times.extend([0.0, 0.5])
+            state.measured_end = 10.0
+            state.stop_reason = "measured"
+            state.stopped = True
+
+        with tempfile.TemporaryDirectory() as directory:
+            writer = benchmark.CsvWriter(Path(directory) / "out.csv")
+            ui = benchmark.BenchmarkUI(
+                stream=io.StringIO(),
+                measure_seconds=10,
+                calibration_timeout=60,
+            )
+            ui.announce(1)
+            rows = benchmark.run_matrix(
+                [run],
+                camera_id="2",
+                marker_area=(210.0, 297.0),
+                writer=writer,
+                recorder=recorder,
+                ui=ui,
+                workdir=Path(directory),
+                source="mjpeg",
+                main_func=fake_main,
+            )
+            writer.close()
+        self.assertEqual(calls[0][calls[0].index("--source") + 1], "mjpeg")
+        self.assertNotIn("--bitrate", calls[0])
+        self.assertEqual(rows[0]["stream_source"], "mjpeg")
 
 
 class VideoMatrixTests(unittest.TestCase):
@@ -616,6 +690,7 @@ class VideoRecorderTests(unittest.TestCase):
         row = recorder.finalize(run)
         self.assertEqual(row["measured_video_seconds"], 5.0)
         self.assertEqual(row["source"], "video")
+        self.assertEqual(row["stream_source"], "video")
         self.assertEqual(row["video"], "clip.avi")
         self.assertEqual(row["source_resolution"], "640x480")
         self.assertEqual(row["camera_id"], "2")
@@ -898,6 +973,21 @@ class InstrumentationTests(unittest.TestCase):
         finally:
             benchmark.uninstall_instrumentation()
         self.assertIs(benchmark.pipeline.VisionPipeline.step, original)
+
+    def test_h264_read_is_instrumented(self):
+        recorder = mock.Mock()
+        original = benchmark.sources.H264WebSocketSource.read
+        benchmark.install_instrumentation(recorder)
+        try:
+            wrapped = benchmark.sources.H264WebSocketSource.read
+            self.assertIsNot(wrapped, original)
+            self.assertTrue(getattr(wrapped, "_benchmark_wrapped", False))
+            recorder.read_call.return_value = "frame"
+            self.assertEqual(wrapped(object()), "frame")
+            recorder.read_call.assert_called_once()
+        finally:
+            benchmark.uninstall_instrumentation()
+        self.assertIs(benchmark.sources.H264WebSocketSource.read, original)
 
 
 if __name__ == "__main__":

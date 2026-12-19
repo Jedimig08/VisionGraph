@@ -1,12 +1,14 @@
 """Camera stream sources shared by PC and phone.
 
-Both platforms read CommandHub's multipart MJPEG stream over HTTP, so there is a
-single source implementation.  ``MjpegSource`` reconnects automatically when the
+``H264WebSocketSource`` reads CommandHub's binary H.264 WebSocket stream and
+decodes it with PyAV to OpenCV BGR frames; ``MjpegSource`` remains available
+for the MJPEG multipart stream.  Both sources reconnect automatically when the
 stream drops instead of exiting the vision loop.
 """
 
 import time
 import urllib.request
+from collections import deque
 
 import cv2
 import numpy as np
@@ -14,6 +16,7 @@ import numpy as np
 import video_fixtures
 
 STREAM_RETRY_SECONDS = 3.0
+H264_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 
 
 def jpeg_frames(url, timeout=20.0):
@@ -58,6 +61,145 @@ def jpeg_frames(url, timeout=20.0):
 
 def decode_jpeg(jpeg):
     return cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+
+
+def load_h264_dependencies():
+    """Import and return the optional H.264 dependencies."""
+    try:
+        import av
+        from websockets.sync.client import connect
+    except ImportError as exc:
+        raise RuntimeError(
+            "H.264 live streaming requires the 'av' and 'websockets' packages. "
+            "Install them with 'python -m pip install av websockets', or pass "
+            "--source mjpeg to use the MJPEG stream."
+        ) from exc
+    return av, connect
+
+
+def require_h264_dependencies():
+    """Raise an actionable error when the H.264 dependencies are unavailable."""
+    load_h264_dependencies()
+
+
+class H264WebSocketSource:
+    """H.264 WebSocket source that decodes with PyAV and reconnects on drops."""
+
+    def __init__(
+        self,
+        url,
+        timeout=20.0,
+        retry_seconds=STREAM_RETRY_SECONDS,
+        on_error=print,
+        max_message_bytes=H264_MAX_MESSAGE_BYTES,
+    ):
+        self.url = url
+        self.timeout = timeout
+        self.retry_seconds = retry_seconds
+        self.on_error = on_error
+        self.max_message_bytes = int(max_message_bytes)
+        self._socket = None
+        self._decoder = None
+        self._frames = deque()
+        self._closed = False
+
+    def _disconnect(self):
+        socket, self._socket = self._socket, None
+        self._decoder = None
+        self._frames.clear()
+        if socket is not None:
+            try:
+                socket.close()
+            except Exception:
+                pass
+
+    def _connect(self):
+        av, connect = load_h264_dependencies()
+        decoder = av.CodecContext.create("h264", "r")
+        try:
+            socket = connect(
+                self.url,
+                max_size=self.max_message_bytes,
+                open_timeout=self.timeout,
+            )
+        except Exception as exc:
+            self.on_error(
+                f"Unable to open H.264 camera stream: {self.url}. "
+                f"Retrying in {self.retry_seconds:g} seconds... ({exc})"
+            )
+            return None
+        self._decoder = decoder
+        self._socket = socket
+        return self._decode_next()
+
+    def _decode_next(self):
+        while not self._closed and self._socket is not None:
+            if self._frames:
+                return self._frames.popleft()
+            try:
+                message = self._socket.recv(timeout=self.timeout)
+            except TimeoutError:
+                self.on_error(
+                    "H.264 camera stream timed out; reconnecting in "
+                    f"{self.retry_seconds:g} seconds..."
+                )
+                self._disconnect()
+                return None
+            except Exception as exc:
+                self.on_error(
+                    "H.264 camera stream error; reconnecting in "
+                    f"{self.retry_seconds:g} seconds... ({exc})"
+                )
+                self._disconnect()
+                return None
+            if not isinstance(message, (bytes, bytearray, memoryview)):
+                continue
+            try:
+                packets = self._decoder.parse(bytes(message))
+                for packet in packets:
+                    for frame in self._decoder.decode(packet):
+                        image = frame.to_ndarray(format="bgr24")
+                        self._frames.append(np.ascontiguousarray(image))
+            except Exception as exc:
+                self.on_error(
+                    f"Skipped an undecodable H.264 chunk; continuing... ({exc})"
+                )
+        return None
+
+    def read(self):
+        while not self._closed:
+            if self._socket is None:
+                frame = self._connect()
+                if frame is not None:
+                    return frame
+                if self._closed:
+                    return None
+                time.sleep(self.retry_seconds)
+                continue
+            frame = self._decode_next()
+            if frame is not None:
+                return frame
+            if not self._closed and self._socket is None:
+                time.sleep(self.retry_seconds)
+        return None
+
+    def __iter__(self):
+        while not self._closed:
+            frame = self.read()
+            if frame is None:
+                return
+            yield frame
+
+    def reopen(self, url=None):
+        """Drop the current connection and start a fresh one, optionally at a new URL."""
+        self.close()
+        if url is not None:
+            self.url = url
+        self._closed = False
+
+    def close(self):
+        self._closed = True
+        self._disconnect()
 
 
 class MjpegSource:

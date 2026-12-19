@@ -13,7 +13,6 @@ import termux_web
 
 class FakeProcessor:
     def __init__(self):
-        self.debug_frames = None
         self.stopped = False
         self.refreshed = False
         self.cameras = [
@@ -157,9 +156,30 @@ class ProcessorTests(unittest.TestCase):
         self.assertIn("visiongraph.py", joined)
         self.assertIn("--sink", command)
         self.assertIn("json", command)
+        self.assertIn("--source", command)
+        self.assertEqual(command[command.index("--source") + 1], "h264")
         self.assertIn("--marker-area", command)
         self.assertIn("600x400", command)
         self.assertIn("640x480", command)
+
+    def test_request_start_can_select_mjpeg_fallback(self):
+        processor = termux_web.VisionProcessor(
+            600,
+            400,
+            state_path=self.state_path,
+            camera_id="0",
+            resolution=(640, 480),
+            fps=2.0,
+            source="mjpeg",
+        )
+        process = mock.Mock()
+        process.pid = 4244
+        with mock.patch.object(
+            termux_web.subprocess, "Popen", return_value=process
+        ) as spawn:
+            self.assertTrue(processor.request_start()["started"])
+        command = spawn.call_args.args[0]
+        self.assertEqual(command[command.index("--source") + 1], "mjpeg")
 
     def test_request_start_forwards_roi_debug_flags(self):
         processor = termux_web.VisionProcessor(
@@ -169,7 +189,6 @@ class ProcessorTests(unittest.TestCase):
             camera_id="0",
             resolution=(640, 480),
             fps=2.0,
-            debug_frames=Path(self.directory.name) / "debug.jpg",
             roi_detection=True,
             geometric_detection=True,
             marker_size_ratio=2.0,
@@ -290,21 +309,9 @@ class ModeValidationTests(unittest.TestCase):
 
 
 class DebugRouteTests(unittest.TestCase):
-    def test_debug_route_is_404_when_disabled(self):
+    def test_debug_snapshot_route_is_removed(self):
         client = termux_web.create_app(FakeProcessor()).test_client()
         self.assertEqual(client.get("/debug/snapshot.jpg").status_code, 404)
-
-    def test_debug_route_serves_existing_jpeg(self):
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "debug.jpg"
-            path.write_bytes(b"\xff\xd8\xff\xd9")
-            processor = termux_web.VisionProcessor(
-                600, 400, state_path=Path(directory) / "state.json", debug_frames=path
-            )
-            client = termux_web.create_app(processor).test_client()
-            response = client.get("/debug/snapshot.jpg")
-            self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.mimetype, "image/jpeg")
 
 
 

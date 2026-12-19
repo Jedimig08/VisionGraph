@@ -15,8 +15,7 @@ load_config() {
     RES=
     HOST=127.0.0.1
     PORT=5000
-    DEBUG_FRAMES=0
-    DEBUG_WIDTH=640
+    SOURCE=h264
     ROI_DETECTION=0
     PREVIOUS_WITH_ROI=0
     GEOMETRIC_DETECTION=0
@@ -58,10 +57,7 @@ start_viewer() {
         echo "Set CAMERA_ID, RES and FPS in $CONFIG_FILE before starting." >&2
         return 1
     fi
-    extra_args="--camera-id $CAMERA_ID --res $RES --fps $FPS"
-    if [ "${DEBUG_FRAMES:-0}" != "0" ]; then
-        extra_args="$extra_args --debug-frames $CONFIG_DIR/debug.jpg --debug-width $DEBUG_WIDTH"
-    fi
+    extra_args="--camera-id $CAMERA_ID --res $RES --fps $FPS --source ${SOURCE:-h264}"
     if [ "${ROI_DETECTION:-0}" != "0" ]; then
         extra_args="$extra_args --roi-detection"
         if [ "${PREVIOUS_WITH_ROI:-0}" != "0" ]; then

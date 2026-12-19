@@ -52,7 +52,10 @@ chmod +x install.sh
 
 The installer installs only what is missing, then copies the Python files into
 `$HOME/VisionGraph` (override with `VISIONGRAPH_DIR`) and verifies that `numpy`, `cv2`,
-`cv2.aruco`, and `flask` import successfully.
+`cv2.aruco`, and `flask` import successfully. It also installs `av` (PyAV, building
+against Termux `ffmpeg`) and `websockets` for H.264 camera streaming. If PyAV cannot be
+installed, the installer warns and continues; set `SOURCE=mjpeg` to use the MJPEG
+fallback.
 
 OpenCV on Termux is provided by `opencv-python` from `x11-repo`. Adding `x11-repo` only
 enables that package source — it does not install or start an X server, and the Termux
@@ -61,21 +64,50 @@ There is no headless OpenCV package in Termux yet (a request is still open upstr
 using the packaged `opencv-python` without a display is still the lightest working option.
 
 `zeroconf` is **not** installed or used on the phone. CommandHub is reached directly at
-`http://127.0.0.1:8080`; its camera endpoints are `/api/cameras` and
+`http://127.0.0.1:8080`; its camera endpoints are `/api/cameras`, the default H.264
+WebSocket `/h264-ws/{id}?res=WxH&fps=N&bitrate=B`, and the MJPEG fallback
 `/stream/{id}?res=WxH&fps=N`.
 
 If the verification step reports that `cv2.aruco` is missing, the installed OpenCV build
 does not include the contrib modules. Install a build that provides `cv2.aruco` before
 running the vision pipeline; the installer exits with an error in that case.
 
-## 3. CommandHub launcher
+## 3. Record video on the phone
+
+Phone-side recording keeps the camera capture and recording local to Termux.
+`phone_record.py` reads the local CommandHub H.264 WebSocket, saves the Annex B
+stream, remuxes it to MP4 with `ffmpeg -c:v copy`, and writes the standard
+VisionGraph sidecar and resolution list. The installer ensures `ffmpeg` and
+`ffprobe` are installed alongside `websockets`.
+
+From the PC, drive it through `record_video.py`:
+
+```sh
+python record_video.py --phone --camera-id 2 --marker-area 600x400 \
+  [--seconds 30] [--fps 30] [--res 1920x1440]
+```
+
+The PC uses the `visiongraph-phone` SSH alias by default (`--phone SSH_HOST`
+overrides it, `--phone-port` overrides the port). It pauses
+`visiongraph-service` while recording so the camera stream is not switched to a
+different resolution, then restarts it. Progress prints live over SSH; when done
+the MP4, sidecar, and resolution list are copied into the local `videos/` folder
+via `scp`. The phone temporary directory is removed unless
+`--keep-phone-files` is passed. Playback timing uses the phone frame arrival
+times, preserving the realtime clip duration.
+
+Standalone on the phone, stop the viewer first if recording a different
+resolution, then run `python3 ~/VisionGraph/phone_record.py --camera-id 2
+--seconds 30 --fps 30 --marker-area 600x400`.
+
+## 4. CommandHub launcher
 
 The launcher should point at the local processing server (for example
 `http://127.0.0.1:5000/`). Clicking **Launch Processing UI** from a laptop saves the URL
 and opens `http://<phone-ip>:8080/processing-ui/`, where CommandHub proxies the page
 running in Termux. CommandHub's access mode must be `ONLINE` for laptop access.
 
-## 4. Run the web viewer
+## 5. Run the web viewer
 
 Only the drawing-area size is required:
 
@@ -86,16 +118,20 @@ python3 termux_web.py --width 600 --height 400 --fps 5
 
 `--fps` is the capture and page refresh rate. Lower it (even below 1) for a lighter
 setup. The server binds `127.0.0.1:5000`; override with `--host` and `--port`. The page
-shows a low-FPS snapshot image, plain-text pose and status blocks, and buttons for
-starting and stopping processing. Calibration is fresh per run and confirms itself;
-there is no saved-calibration catalog.
+shows only text: pose positions, status blocks, and buttons for starting and stopping
+processing; no camera image or debug snapshot is served. Calibration is fresh per run
+and confirms itself; there is no saved-calibration catalog.
+
+The worker uses the H.264 WebSocket by default. Pass `--source mjpeg` (or set
+`SOURCE=mjpeg` in the service config) to use the MJPEG fallback without PyAV. H.264
+requires `--fps` to be an integer because CommandHub parses it as an integer.
 
 The **Setup** panel accepts the same choices as `visiongraph.py`: drawing-area width and
 height in mm, a camera, a resolution, and FPS. **Apply & Restart** saves them to the
 service config and restarts the viewer; **Restart** restarts with the saved settings.
 `--camera-id` and `--res WxH` are available when launching by hand.
 
-## 5. HTTP API
+## 6. HTTP API
 
 The viewer is a text-only page: no camera image is served or displayed, and there
 are no camera/resolution/FPS selectors. Those values come from command-line flags
@@ -114,14 +150,12 @@ the available cameras and resolutions. The service script passes them from
 - `POST /api/start` — starts the vision worker with the argv configuration and
   returns immediately; the request body is ignored.
 - `POST /api/stop` — stops the loop and releases the camera.
-- `GET /debug/snapshot.jpg` — latest annotated debug frame (404 when
-  `DEBUG_FRAMES=0`).
 
 All responses send `Cache-Control: no-store`. The page polls `/api/state` once a
-second; there are no image requests. Calibration confirms itself in the tracker
-after two stable seconds, so the page has no calibration buttons.
+second; there are no image requests or debug snapshot routes. Calibration confirms
+itself in the tracker after two stable seconds, so the page has no calibration buttons.
 
-## 6. Run as a service and autostart at boot
+## 7. Run as a service and autostart at boot
 
 The installer creates a `visiongraph-service` command and a boot hook. Use it instead
 of launching `termux_web.py` by hand:
@@ -137,8 +171,9 @@ visiongraph-service restart
 is available and how to stop it. The viewer PID is kept in
 `~/.config/visiongraph/termux_web.pid` and output in `termux_web.log`. Settings live in
 `~/.config/visiongraph/termux_service.conf` (`WIDTH`, `HEIGHT`, `FPS`, `CAMERA_ID`,
-`RES`, `HOST`, `PORT`, `DEBUG_FRAMES`, `DEBUG_WIDTH`, `ROI_DETECTION`,
-`PREVIOUS_WITH_ROI`, `GEOMETRIC_DETECTION`, `MARKER_SIZE_RATIO`, `ROI_DEBUG`).
+`RES`, `HOST`, `PORT`, `SOURCE`, `ROI_DETECTION`, `PREVIOUS_WITH_ROI`,
+`GEOMETRIC_DETECTION`, `MARKER_SIZE_RATIO`, `ROI_DEBUG`). Set `SOURCE=mjpeg` to use
+the MJPEG fallback instead of H.264.
 Set `ROI_DETECTION=1` and exactly one of `PREVIOUS_WITH_ROI=1` or
 `GEOMETRIC_DETECTION=1` to enable an ROI mode. Empty `CAMERA_ID` and `RES`
 mean auto-select; edit the file or use the web Setup panel to change them.

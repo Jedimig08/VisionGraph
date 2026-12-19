@@ -1,15 +1,20 @@
-"""Untimed functional detection checks over local video fixtures.
+"""Functional detection checks over local video fixtures.
 
 For every clip in the video folder and every eligible advertised resolution, run
-all three detection modes and report whether calibration, marker ``4`` tracking,
-pose validity, and the mode-specific ROI invariants held.  No timing values are
-asserted; use ``benchmark.py --video`` for performance numbers.
+all three detection modes for an 8 second video-time window after calibration
+and report whether calibration, marker ``4`` tracking, pose validity, and the
+mode-specific ROI invariants held.  Progress redraws live in a terminal and is
+flushed periodically when piped.  No timing values are asserted; use
+``benchmark.py --video`` for performance numbers.
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import sys
+import time
+from dataclasses import dataclass
 
 import argv_config
 import marker_tracking
@@ -24,10 +29,218 @@ MODES = (
 )
 DEFAULT_MODES = tuple(name for name, _ in MODES)
 DEFAULT_MIN_COVERAGE = 0.8
+MEASURE_VIDEO_SECONDS = 8.0
+CALIBRATION_ESTIMATE_SECONDS = 60.0
 
 
 class DetectionTestError(RuntimeError):
     """A fixture or argument problem that prevents running a test."""
+
+
+@dataclass
+class CaseProgress:
+    """Live progress snapshot for the currently running detection case."""
+
+    phase: str = "calibrating"
+    elapsed_video: float = 0.0
+    bootstrap_frames: int = 0
+    live_frames: int = 0
+    started_wall: float = 0.0
+
+
+class DetectionUI:
+    """Benchmark-style live progress for detection test cases."""
+
+    def __init__(
+        self,
+        stream=None,
+        measure_seconds=MEASURE_VIDEO_SECONDS,
+        clock=time.monotonic,
+        tty_interval=0.5,
+        plain_interval=5.0,
+    ):
+        self.stream = stream if stream is not None else sys.stdout
+        try:
+            self.tty = bool(self.stream.isatty())
+        except (AttributeError, ValueError):
+            self.tty = False
+        self.measure_seconds = float(measure_seconds)
+        self.clock = clock
+        self.tty_interval = float(tty_interval)
+        self.plain_interval = float(plain_interval)
+        self.total = 0
+        self.start_time = None
+        self.current = None
+        self.last_render = 0.0
+        self.block_active = False
+        self.block_lines = 0
+
+    def _write(self, text):
+        self.stream.write(text)
+        try:
+            self.stream.flush()
+        except (AttributeError, ValueError):
+            pass
+
+    def _interval(self):
+        return self.tty_interval if self.tty else self.plain_interval
+
+    def announce(self, total):
+        self.total = total
+        self.start_time = self.clock()
+        self._write("VisionGraph Realtime Video Detection\n")
+        self._write(
+            f"collected {total} cases, measuring "
+            f"{self.measure_seconds:g}s after calibration\n"
+        )
+
+    def begin_case(self, index, total, case):
+        self.total = total
+        self.current = (index, case)
+        self.last_render = 0.0
+        self.render(None, force=True)
+
+    def tick(self, state):
+        self.render(state, force=False)
+
+    def render(self, state, force=False):
+        if self.current is None:
+            return
+        now = self.clock()
+        if not force and now - self.last_render < self._interval():
+            return
+        self.last_render = now
+        index, case = self.current
+        if self.tty:
+            lines = [
+                self._progress_line(index, state, now),
+                self._stage_line(index, case, state),
+            ]
+            self._render_live(lines)
+        else:
+            self._write(self._stage_line(index, case, state) + "\n")
+
+    def finish_case(self, index, total, row):
+        if self.tty:
+            self._clear_live()
+        self.current = None
+        self.last_render = 0.0
+        self._write(self._result_line(index, total, row) + "\n")
+        for reason in row.get("reasons", ()):
+            self._write(f"       - {reason}\n")
+
+    def summary(self, rows):
+        passed = sum(1 for row in rows if row.get("passed"))
+        failed = len(rows) - passed
+        elapsed = (
+            self.clock() - self.start_time if self.start_time is not None else 0.0
+        )
+        self._write(
+            "=" * 16
+            + f" {passed} passed, {failed} failed in {_format_summary(elapsed)} "
+            + "=" * 16
+            + "\n"
+        )
+
+    def _progress_line(self, index, state, now):
+        completed = index - 1
+        fraction = self._case_fraction(state, now)
+        overall = (completed + fraction) / self.total if self.total else 0.0
+        percent = int(overall * 100)
+        filled = int(round(overall * 10))
+        bar = "\u2588" * filled + "\u2591" * (10 - filled)
+        elapsed = now - self.start_time if self.start_time is not None else 0.0
+        eta = elapsed / overall - elapsed if overall > 0 else 0.0
+        return (
+            f"[{bar}] {percent:3d}% {index}/{self.total} "
+            f"elapsed {_format_clock(elapsed)} ETA {_format_clock(eta)}"
+        )
+
+    def _stage_line(self, index, case, state):
+        prefix = f"[{index}/{self.total}] {case['mode']} {case['target']}:"
+        if state is not None and state.phase == "measuring":
+            return (
+                f"{prefix} measuring "
+                f"{state.elapsed_video:04.1f}/{self.measure_seconds:.1f}s"
+            )
+        if state is not None and state.phase == "bootstrap":
+            return f"{prefix} bootstrap ({state.bootstrap_frames} frames)..."
+        return f"{prefix} calibrating..."
+
+    def _result_line(self, index, total, row):
+        status = "PASS" if row.get("passed") else "FAIL"
+        return (
+            f"{status} [{index}/{total}] {row['mode']} {row['target']} "
+            f"live={row['live_frames']} "
+            f"calibrated={row['calibrated_ratio']:.0%} "
+            f"marker4={row['marker4_ratio']:.0%} "
+            f"pose={row['valid_ratio']:.0%} "
+            f"measured={row.get('measured_video_seconds', 0.0):.1f}s"
+        )
+
+    def _case_fraction(self, state, now):
+        if state is not None and state.phase == "measuring":
+            if self.measure_seconds <= 0:
+                return 0.0
+            return min(
+                1.0,
+                max(0.0, state.elapsed_video / self.measure_seconds),
+            )
+        if state is not None and state.started_wall and CALIBRATION_ESTIMATE_SECONDS > 0:
+            return min(
+                0.95,
+                max(0.0, (now - state.started_wall) / CALIBRATION_ESTIMATE_SECONDS),
+            )
+        return 0.0
+
+    def _render_live(self, lines):
+        if self.block_active:
+            self._write(f"\x1b[{self.block_lines}A")
+        for line in lines:
+            self._write("\x1b[2K" + line + "\n")
+        self.block_lines = len(lines)
+        self.block_active = True
+
+    def _clear_live(self):
+        if not self.block_active:
+            return
+        self._write(f"\x1b[{self.block_lines}A")
+        for _ in range(self.block_lines):
+            self._write("\x1b[2K\n")
+        self._write(f"\x1b[{self.block_lines}A")
+        self.block_active = False
+        self.block_lines = 0
+
+
+def _format_clock(seconds):
+    seconds = max(0, int(seconds))
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+def _format_summary(seconds):
+    seconds = max(0, int(seconds))
+    return f"{seconds // 60}m{seconds % 60:02d}s"
+
+
+def _validate_measure_seconds(value):
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError) as exc:
+        raise DetectionTestError(
+            f"--measure-video-seconds: {value!r} is not a number"
+        ) from exc
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise DetectionTestError(
+            "--measure-video-seconds must be a positive finite number"
+        )
+    return seconds
+
+
+def _positive_seconds(value):
+    try:
+        return _validate_measure_seconds(value)
+    except DetectionTestError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def build_parser():
@@ -72,6 +285,15 @@ def build_parser():
         help=(
             "minimum fraction of calibrated live frames that must detect marker 4 "
             f"and have a valid pose (default {DEFAULT_MIN_COVERAGE:g})"
+        ),
+    )
+    parser.add_argument(
+        "--measure-video-seconds",
+        type=_positive_seconds,
+        default=MEASURE_VIDEO_SECONDS,
+        help=(
+            "video seconds to check after calibration in each case "
+            f"(default {MEASURE_VIDEO_SECONDS:g})"
         ),
     )
     parser.add_argument(
@@ -154,7 +376,18 @@ def _restore_live(pipe, original_find, original_aruco):
     pipe.detector._detect_aruco = original_aruco
 
 
-def run_case(video, target, mode, marker_area, fit="crop", max_frames=None, min_coverage=0.8):
+def run_case(
+    video,
+    target,
+    mode,
+    marker_area,
+    fit="crop",
+    max_frames=None,
+    min_coverage=0.8,
+    measure_seconds=MEASURE_VIDEO_SECONDS,
+    on_progress=None,
+):
+    measure_seconds = _validate_measure_seconds(measure_seconds)
     marker_width, marker_height = marker_area
     source = sources.VideoFileSource(video)
     wrapped = None
@@ -173,10 +406,20 @@ def run_case(video, target, mode, marker_area, fit="crop", max_frames=None, min_
         confirmed_frames = 0
         marker4_calibrated = 0
         valid_calibrated = 0
-        last_calibrated = False
         last_confirmed = False
         modes_seen = set()
         bootstrap_done = True
+        measure_start_video = None
+        measured_video_seconds = 0.0
+        stop_reason = None
+        progress = CaseProgress(started_wall=time.monotonic())
+
+        def report(phase, **updates):
+            progress.phase = phase
+            for name, value in updates.items():
+                setattr(progress, name, value)
+            if on_progress is not None:
+                on_progress(progress)
 
         if pipe.roi_detection:
             bootstrap_done = False
@@ -185,9 +428,11 @@ def run_case(video, target, mode, marker_area, fit="crop", max_frames=None, min_
                 if frame is None:
                     break
                 bootstrap_frames += 1
+                report("bootstrap", bootstrap_frames=bootstrap_frames)
                 step = pipe.bootstrap_step(frame, now=wrapped.time)
                 if step.result.calibrated and getattr(pipe, "bootstrap_ready", True):
                     pipe.finish_bootstrap()
+                    measure_start_video = float(wrapped.time)
                     bootstrap_done = True
                     break
                 if max_frames is not None and bootstrap_frames >= max_frames:
@@ -206,16 +451,23 @@ def run_case(video, target, mode, marker_area, fit="crop", max_frames=None, min_
         counts, original_find, original_aruco = _instrument_live(pipe, target)
         try:
             while bootstrap_done:
-                frame = wrapped.read()
-                if frame is None:
+                if (
+                    measure_start_video is not None
+                    and float(wrapped.time) - measure_start_video >= measure_seconds
+                ):
+                    stop_reason = "measured"
                     break
                 if max_frames is not None and live_frames >= max_frames:
+                    stop_reason = "max frames"
+                    break
+                frame = wrapped.read()
+                if frame is None:
+                    stop_reason = "video ended"
                     break
                 live_frames += 1
                 step = pipe.step(frame, now=wrapped.time)
                 result = step.result
                 estimate = step.estimate
-                last_calibrated = bool(result.calibrated)
                 last_confirmed = bool(result.calibration_confirmed)
                 roi_debug = pipe.roi_debug or {}
                 modes_seen.add(roi_debug.get("mode"))
@@ -227,6 +479,25 @@ def run_case(video, target, mode, marker_area, fit="crop", max_frames=None, min_
                         valid_calibrated += 1
                 if result.calibration_confirmed:
                     confirmed_frames += 1
+                if result.calibrated and measure_start_video is None:
+                    measure_start_video = float(wrapped.time)
+                if measure_start_video is not None:
+                    measured_video_seconds = max(
+                        0.0, float(wrapped.time) - measure_start_video
+                    )
+                    report(
+                        "measuring",
+                        elapsed_video=measured_video_seconds,
+                        live_frames=live_frames,
+                        bootstrap_frames=bootstrap_frames,
+                    )
+                else:
+                    report(
+                        "calibrating",
+                        elapsed_video=0.0,
+                        live_frames=live_frames,
+                        bootstrap_frames=bootstrap_frames,
+                    )
         finally:
             _restore_live(pipe, original_find, original_aruco)
 
@@ -246,6 +517,21 @@ def run_case(video, target, mode, marker_area, fit="crop", max_frames=None, min_
                 reasons.append(
                     f"valid pose in {valid_ratio:.1%} of calibrated frames "
                     f"(need {min_coverage:.0%})"
+                )
+
+        if (
+            measure_start_video is not None
+            and measured_video_seconds < measure_seconds
+        ):
+            if stop_reason == "video ended":
+                reasons.append(
+                    f"video ended after {measured_video_seconds:.1f}s of the "
+                    f"{measure_seconds:g}s measurement window"
+                )
+            elif stop_reason == "max frames":
+                reasons.append(
+                    f"measurement window stopped at {measured_video_seconds:.1f}/"
+                    f"{measure_seconds:g}s by --max-frames"
                 )
 
         if calibrated_frames and not last_confirmed:
@@ -312,6 +598,9 @@ def run_case(video, target, mode, marker_area, fit="crop", max_frames=None, min_
             "aruco_full_calls": counts["aruco_full"],
             "full_scan_calls": counts["full_scan"],
             "modes_seen": sorted(mode for mode in modes_seen if mode),
+            "measure_video_seconds": measure_seconds,
+            "measured_video_seconds": measured_video_seconds,
+            "stop_reason": stop_reason,
         }
     finally:
         if wrapped is not None:
@@ -326,8 +615,11 @@ def run_all(args):
         _parse_marker_area(args.marker_area) if args.marker_area else None
     )
     res_filter = _parse_res_filter(args.res)
-    rows = []
-    any_failure = False
+    measure_seconds = _validate_measure_seconds(
+        getattr(args, "measure_video_seconds", MEASURE_VIDEO_SECONDS)
+    )
+    video_headers = []
+    cases = []
     for video in videos:
         metadata = video_fixtures.load_metadata(video)
         marker_area = marker_area_override or video_fixtures.metadata_marker_area(
@@ -346,7 +638,7 @@ def run_all(args):
                 f"{video_fixtures.MIN_HEIGHT})"
             )
         camera_id = metadata.get("camera_id", "?")
-        print(
+        video_headers.append(
             f"Video {video.name}: camera {camera_id}, "
             f"{video_fixtures.format_resolution(probe['resolution'])} @ "
             f"{probe['fps']:g} fps, marker area "
@@ -355,33 +647,43 @@ def run_all(args):
         )
         for target in targets:
             for mode in args.modes:
-                row = run_case(
-                    video,
-                    target,
-                    mode,
-                    marker_area,
-                    fit=args.fit,
-                    max_frames=args.max_frames,
-                    min_coverage=args.min_coverage,
+                cases.append(
+                    {
+                        "video": video,
+                        "camera_id": str(camera_id),
+                        "marker_area": marker_area,
+                        "target_size": target,
+                        "target": video_fixtures.format_resolution(target),
+                        "mode": mode,
+                    }
                 )
-                row["video"] = video.name
-                row["camera_id"] = str(camera_id)
-                rows.append(row)
-                status = "PASS" if row["passed"] else "FAIL"
-                print(
-                    f"  {status} {row['target']:>9s} {mode:<17s} "
-                    f"live={row['live_frames']} "
-                    f"calibrated={row['calibrated_ratio']:.0%} "
-                    f"marker4={row['marker4_ratio']:.0%} "
-                    f"pose={row['valid_ratio']:.0%}"
-                )
-                for reason in row["reasons"]:
-                    print(f"       - {reason}")
-                if not row["passed"]:
-                    any_failure = True
-    passed = sum(1 for row in rows if row["passed"])
-    failed = len(rows) - passed
-    print(f"{passed} passed, {failed} failed")
+
+    for header in video_headers:
+        print(header)
+    ui = DetectionUI(measure_seconds=measure_seconds)
+    ui.announce(len(cases))
+    rows = []
+    any_failure = False
+    for index, case in enumerate(cases, 1):
+        ui.begin_case(index, len(cases), case)
+        row = run_case(
+            case["video"],
+            case["target_size"],
+            case["mode"],
+            case["marker_area"],
+            fit=args.fit,
+            max_frames=args.max_frames,
+            min_coverage=args.min_coverage,
+            measure_seconds=measure_seconds,
+            on_progress=ui.tick,
+        )
+        row["video"] = case["video"].name
+        row["camera_id"] = case["camera_id"]
+        rows.append(row)
+        ui.finish_case(index, len(cases), row)
+        if not row["passed"]:
+            any_failure = True
+    ui.summary(rows)
     return 1 if any_failure else 0
 
 

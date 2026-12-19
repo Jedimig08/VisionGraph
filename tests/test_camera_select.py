@@ -111,5 +111,64 @@ class CameraSelectTests(unittest.TestCase):
         )
 
 
+class H264UrlTests(unittest.TestCase):
+    def test_http_hub_becomes_ws_with_required_query(self):
+        with mock.patch.object(
+            camera_select.discovery,
+            "app_url",
+            return_value="http://hub.local:8080",
+        ):
+            url = camera_select.h264_url(
+                {"id": "2"}, 4000, 3000, 15, 8_000_000
+            )
+        self.assertEqual(
+            url,
+            "ws://hub.local:8080/h264-ws/2"
+            "?res=4000x3000&fps=15&bitrate=8000000",
+        )
+
+    def test_https_hub_becomes_wss_and_preserves_base_path(self):
+        with mock.patch.object(
+            camera_select.discovery,
+            "app_url",
+            return_value="https://hub.local/base/",
+        ):
+            url = camera_select.h264_url(
+                {"id": "2"}, 640, 480, 30, 12_000_000
+            )
+        self.assertEqual(
+            url,
+            "wss://hub.local/base/h264-ws/2"
+            "?res=640x480&fps=30&bitrate=12000000",
+        )
+
+    def test_integer_valued_float_fps_is_accepted(self):
+        self.assertEqual(camera_select.validate_h264_fps(15.0), 15)
+        self.assertEqual(camera_select.validate_h264_fps("30"), 30)
+
+    def test_non_integer_fps_is_rejected(self):
+        for value in (15.5, 29.97, 0, -1, float("nan"), "bad"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "positive integer"):
+                    camera_select.validate_h264_fps(value)
+
+    def test_bitrate_must_be_a_positive_integer(self):
+        self.assertEqual(camera_select.validate_bitrate(8_000_000), 8_000_000)
+        for value in (0, -1, 8.5, "bad"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "positive integer"):
+                    camera_select.validate_bitrate(value)
+
+    def test_default_bitrate_is_8_mbps(self):
+        self.assertEqual(camera_select.DEFAULT_H264_BITRATE, 8_000_000)
+        with mock.patch.object(
+            camera_select.discovery,
+            "app_url",
+            return_value="http://hub",
+        ):
+            url = camera_select.h264_url({"id": "2"}, 640, 480, 30)
+        self.assertIn("bitrate=8000000", url)
+
+
 if __name__ == "__main__":
     unittest.main()

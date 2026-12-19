@@ -72,10 +72,21 @@ def _validate_detection_modes(parser, args):
         )
 
 
+def _validate_source_options(parser, args):
+    if args.bitrate <= 0:
+        parser.error("--bitrate must be a positive integer")
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description="VisionGraph runtime")
     parser.add_argument(
-        "--source", choices=["mjpeg", "video"], default="mjpeg"
+        "--source", choices=["h264", "mjpeg", "video"], default="h264"
+    )
+    parser.add_argument(
+        "--bitrate",
+        type=int,
+        default=camera_select.DEFAULT_H264_BITRATE,
+        help="H.264 target bitrate in bits per second",
     )
     parser.add_argument("--video", help="local video file for --source video")
     parser.add_argument(
@@ -275,6 +286,7 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     _validate_detection_modes(parser, args)
+    _validate_source_options(parser, args)
     if args.sink != "json":
         os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
         os.environ.setdefault("QT_QPA_FONTDIR", "/usr/share/fonts")
@@ -326,16 +338,28 @@ def main(argv=None):
     else:
         width, height = config["resolution"]
         requested_fps = config["fps"]
-        stream_url = camera_select.stream_url(
-            camera, width, height, requested_fps
-        )
+        if args.source == "h264":
+            try:
+                stream_url = camera_select.h264_url(
+                    camera, width, height, requested_fps, args.bitrate
+                )
+                sources.require_h264_dependencies()
+            except (RuntimeError, ValueError) as exc:
+                parser.error(str(exc))
+            source = sources.H264WebSocketSource(stream_url)
+            source_label = f"H.264 at {args.bitrate} bps"
+        else:
+            stream_url = camera_select.stream_url(
+                camera, width, height, requested_fps
+            )
+            source = sources.MjpegSource(stream_url)
+            source_label = "MJPEG"
         print(
             f"Selected camera {camera['id']} "
             f"({camera.get('facing')} {camera.get('type')}) "
-            f"at {width}x{height} @ {requested_fps} FPS"
+            f"at {width}x{height} @ {requested_fps:g} FPS {source_label}"
         )
         print(f"Connecting to {stream_url}...")
-        source = sources.MjpegSource(stream_url)
 
     pipe = pipeline.VisionPipeline(
         marker_width,

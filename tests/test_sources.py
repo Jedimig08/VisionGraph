@@ -1,3 +1,4 @@
+import sys
 import unittest
 from unittest import mock
 
@@ -85,6 +86,243 @@ class MjpegSourceTests(unittest.TestCase):
 
         self.assertIsNone(source.read())
         self.assertEqual(list(source), [])
+
+
+class FakeDecodedFrame:
+    def __init__(self, array):
+        self.array = array
+        self.formats = []
+
+    def to_ndarray(self, format=None):
+        self.formats.append(format)
+        return self.array
+
+
+class FakeDecoder:
+    def __init__(self, script):
+        self.script = script
+        self.parse_calls = []
+
+    def parse(self, data):
+        self.parse_calls.append(data)
+        return [data]
+
+    def decode(self, packet):
+        result = self.script.get(packet, [])
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+class FakeCodecContext:
+    def __init__(self, scripts):
+        self.scripts = list(scripts)
+        self.instances = []
+
+    def create(self, name, mode):
+        if (name, mode) != ("h264", "r"):
+            raise AssertionError((name, mode))
+        script = self.scripts.pop(0) if self.scripts else {}
+        decoder = FakeDecoder(script)
+        self.instances.append(decoder)
+        return decoder
+
+
+class FakeAv:
+    def __init__(self, scripts):
+        self.CodecContext = FakeCodecContext(scripts)
+
+
+class FakeSocket:
+    def __init__(self, messages):
+        self.messages = list(messages)
+        self.closed = False
+        self.recv_timeouts = []
+
+    def recv(self, timeout=None):
+        self.recv_timeouts.append(timeout)
+        if not self.messages:
+            raise TimeoutError
+        message = self.messages.pop(0)
+        if isinstance(message, Exception):
+            raise message
+        return message
+
+    def close(self):
+        self.closed = True
+
+
+class FakeConnector:
+    def __init__(self, sockets):
+        self.sockets = list(sockets)
+        self.calls = []
+
+    def __call__(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        socket = self.sockets.pop(0)
+        if isinstance(socket, Exception):
+            raise socket
+        return socket
+
+
+class H264WebSocketSourceTests(unittest.TestCase):
+    def make_source(self, sockets, scripts, **kwargs):
+        connector = FakeConnector(sockets)
+        av = FakeAv(scripts)
+        source = sources.H264WebSocketSource(
+            kwargs.pop("url", "ws://hub/h264-ws/2"),
+            retry_seconds=0,
+            on_error=kwargs.pop("on_error", lambda _message: None),
+            **kwargs,
+        )
+        patches = (
+            mock.patch.object(
+                sources, "load_h264_dependencies", return_value=(av, connector)
+            ),
+            mock.patch.object(sources.time, "sleep"),
+        )
+        return source, connector, av, patches
+
+    def test_decodes_bgr24_frames_across_messages_and_ignores_config_only(self):
+        raw = np.arange(2 * 3 * 3, dtype=np.uint8).reshape(2, 3, 3)
+        source_frame = np.asfortranarray(raw)
+        decoded = FakeDecodedFrame(source_frame)
+        source, connector, av, patches = self.make_source(
+            [FakeSocket([b"\x00\x00\x00\x01cfg", b"p1"])],
+            [{b"\x00\x00\x00\x01cfg": [], b"p1": [decoded]}],
+            timeout=5.0,
+        )
+        with patches[0], patches[1]:
+            frame = source.read()
+            source.close()
+        self.assertEqual(decoded.formats, ["bgr24"])
+        self.assertTrue(frame.flags["C_CONTIGUOUS"])
+        self.assertTrue(np.array_equal(frame, raw))
+        self.assertEqual(connector.calls[0][1], {
+            "max_size": sources.H264_MAX_MESSAGE_BYTES,
+            "open_timeout": 5.0,
+        })
+        self.assertEqual(av.CodecContext.instances[0].parse_calls, [b"\x00\x00\x00\x01cfg", b"p1"])
+
+    def test_frame_buffered_from_multi_frame_message_is_returned(self):
+        first = FakeDecodedFrame(np.full((2, 2, 3), 10, dtype=np.uint8))
+        second = FakeDecodedFrame(np.full((2, 2, 3), 20, dtype=np.uint8))
+        source, connector, av, patches = self.make_source(
+            [FakeSocket([b"chunk"])],
+            [{b"chunk": [first, second]}],
+        )
+        with patches[0], patches[1]:
+            frame1 = source.read()
+            frame2 = source.read()
+            source.close()
+        self.assertEqual(int(frame1[0, 0, 0]), 10)
+        self.assertEqual(int(frame2[0, 0, 0]), 20)
+
+    def test_config_only_and_text_messages_wait_for_a_frame(self):
+        frame = FakeDecodedFrame(np.full((2, 2, 3), 30, dtype=np.uint8))
+        source, connector, av, patches = self.make_source(
+            [FakeSocket([b"sps-pps", "text", b"frame"])],
+            [{b"sps-pps": [], b"frame": [frame]}],
+        )
+        with patches[0], patches[1]:
+            result = source.read()
+            source.close()
+        self.assertEqual(int(result[0, 0, 0]), 30)
+        self.assertEqual(len(av.CodecContext.instances), 1)
+
+    def test_reconnects_with_a_fresh_decoder_after_timeout(self):
+        errors = []
+        frame = FakeDecodedFrame(np.full((2, 2, 3), 40, dtype=np.uint8))
+        first_socket = FakeSocket([b"empty"])
+        second_socket = FakeSocket([b"frame"])
+        source, connector, av, patches = self.make_source(
+            [first_socket, second_socket],
+            [{b"empty": []}, {b"frame": [frame]}],
+            on_error=errors.append,
+        )
+        with patches[0], patches[1]:
+            result = source.read()
+            source.close()
+        self.assertEqual(int(result[0, 0, 0]), 40)
+        self.assertEqual(len(av.CodecContext.instances), 2)
+        self.assertTrue(first_socket.closed)
+        self.assertEqual(len(connector.calls), 2)
+        self.assertTrue(any("timed out" in message.lower() for message in errors))
+
+    def test_skips_undecodable_chunk_and_continues(self):
+        errors = []
+        frame = FakeDecodedFrame(np.full((2, 2, 3), 50, dtype=np.uint8))
+        source, connector, av, patches = self.make_source(
+            [FakeSocket([b"bad", b"good"])],
+            [{b"bad": ValueError("bad nal"), b"good": [frame]}],
+            on_error=errors.append,
+        )
+        with patches[0], patches[1]:
+            result = source.read()
+            source.close()
+        self.assertEqual(int(result[0, 0, 0]), 50)
+        self.assertTrue(any("undecodable" in message.lower() for message in errors))
+        self.assertEqual(
+            av.CodecContext.instances[0].parse_calls, [b"bad", b"good"]
+        )
+
+    def test_close_and_reopen_switch_url_and_reset_state(self):
+        first = FakeDecodedFrame(np.full((2, 2, 3), 60, dtype=np.uint8))
+        second = FakeDecodedFrame(np.full((2, 2, 3), 70, dtype=np.uint8))
+        socket1 = FakeSocket([b"a"])
+        socket2 = FakeSocket([b"b"])
+        source, connector, av, patches = self.make_source(
+            [socket1, socket2],
+            [{b"a": [first]}, {b"b": [second]}],
+            url="ws://hub/h264-ws/a",
+        )
+        with patches[0], patches[1]:
+            self.assertEqual(int(source.read()[0, 0, 0]), 60)
+            source.close()
+            self.assertTrue(socket1.closed)
+            self.assertIsNone(source.read())
+            source.reopen("ws://hub/h264-ws/b")
+            self.assertEqual(int(source.read()[0, 0, 0]), 70)
+            source.close()
+        self.assertEqual(
+            [url for url, _kwargs in connector.calls],
+            ["ws://hub/h264-ws/a", "ws://hub/h264-ws/b"],
+        )
+        self.assertEqual(len(av.CodecContext.instances), 2)
+
+    def test_custom_large_message_limit_is_passed(self):
+        frame = FakeDecodedFrame(np.zeros((2, 2, 3), dtype=np.uint8))
+        source, connector, av, patches = self.make_source(
+            [FakeSocket([b"frame"])],
+            [{b"frame": [frame]}],
+            max_message_bytes=32 * 1024 * 1024,
+        )
+        with patches[0], patches[1]:
+            source.read()
+            source.close()
+        self.assertEqual(
+            connector.calls[0][1]["max_size"], 32 * 1024 * 1024
+        )
+
+    def test_missing_dependencies_raise_actionable_error_without_retrying(self):
+        with (
+            mock.patch.dict(
+                sys.modules,
+                {
+                    "av": None,
+                    "websockets": None,
+                    "websockets.sync": None,
+                    "websockets.sync.client": None,
+                },
+            ),
+            mock.patch.object(sources.time, "sleep") as sleep,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "--source mjpeg"):
+                sources.require_h264_dependencies()
+            source = sources.H264WebSocketSource("ws://hub/h264-ws/2")
+            with self.assertRaisesRegex(RuntimeError, "pip install av websockets"):
+                source.read()
+        sleep.assert_not_called()
 
 
 if __name__ == "__main__":

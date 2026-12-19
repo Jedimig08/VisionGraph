@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -55,8 +57,19 @@ class JsonSinkMainTests(unittest.TestCase):
                 ),
                 mock.patch.object(
                     visiongraph.camera_select,
+                    "h264_url",
+                    return_value="ws://hub/h264-ws/2",
+                ),
+                mock.patch.object(
+                    visiongraph.camera_select,
                     "stream_url",
                     return_value="http://hub/stream/2",
+                ),
+                mock.patch.object(
+                    visiongraph.sources, "require_h264_dependencies"
+                ),
+                mock.patch.object(
+                    visiongraph.sources, "H264WebSocketSource", FakeSource
                 ),
                 mock.patch.object(visiongraph.sources, "MjpegSource", FakeSource),
             ):
@@ -95,8 +108,19 @@ class JsonSinkMainTests(unittest.TestCase):
                 ),
                 mock.patch.object(
                     visiongraph.camera_select,
+                    "h264_url",
+                    return_value="ws://hub/h264-ws/2",
+                ),
+                mock.patch.object(
+                    visiongraph.camera_select,
                     "stream_url",
                     return_value="http://hub/stream/2",
+                ),
+                mock.patch.object(
+                    visiongraph.sources, "require_h264_dependencies"
+                ),
+                mock.patch.object(
+                    visiongraph.sources, "H264WebSocketSource", FakeSource
                 ),
                 mock.patch.object(visiongraph.sources, "MjpegSource", FakeSource),
             ):
@@ -106,6 +130,126 @@ class JsonSinkMainTests(unittest.TestCase):
     def test_json_sink_requires_an_output_path(self):
         with self.assertRaises(SystemExit):
             visiongraph.main(["--sink", "json"])
+
+
+class LiveSourceSelectionTests(unittest.TestCase):
+    def run_main(self, argv, config=None):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "vision_state.json"
+            with (
+                mock.patch.object(
+                    visiongraph.argv_config,
+                    "resolve",
+                    return_value=config or make_config(),
+                ),
+                mock.patch.object(
+                    visiongraph.camera_select,
+                    "h264_url",
+                    return_value="ws://hub/h264-ws/2?res=640x480&fps=2&bitrate=8000000",
+                ) as h264_url,
+                mock.patch.object(
+                    visiongraph.camera_select,
+                    "stream_url",
+                    return_value="http://hub/stream/2",
+                ) as stream_url,
+                mock.patch.object(
+                    visiongraph.sources, "require_h264_dependencies"
+                ) as require,
+                mock.patch.object(
+                    visiongraph.sources,
+                    "H264WebSocketSource",
+                    return_value=FakeSource("ws://hub/h264-ws/2"),
+                ) as h264_source,
+                mock.patch.object(
+                    visiongraph.sources,
+                    "MjpegSource",
+                    return_value=FakeSource("http://hub/stream/2"),
+                ) as mjpeg_source,
+            ):
+                visiongraph.main(
+                    argv + ["--sink", "json", "--output", str(output)]
+                )
+            return h264_url, stream_url, require, h264_source, mjpeg_source
+
+    def test_default_source_is_h264_with_bitrate(self):
+        h264_url, stream_url, require, h264_source, mjpeg_source = self.run_main(
+            ["--marker-area", "600x400", "--bitrate", "12000000"]
+        )
+        camera, width, height, fps, bitrate = h264_url.call_args.args
+        self.assertEqual(camera["id"], "2")
+        self.assertEqual((width, height, fps, bitrate), (640, 480, 2.0, 12000000))
+        require.assert_called_once_with()
+        h264_source.assert_called_once()
+        stream_url.assert_not_called()
+        mjpeg_source.assert_not_called()
+
+    def test_mjpeg_is_an_explicit_fallback(self):
+        h264_url, stream_url, require, h264_source, mjpeg_source = self.run_main(
+            ["--source", "mjpeg", "--marker-area", "600x400"]
+        )
+        stream_url.assert_called_once_with(
+            mock.ANY, 640, 480, 2.0
+        )
+        mjpeg_source.assert_called_once_with("http://hub/stream/2")
+        h264_url.assert_not_called()
+        require.assert_not_called()
+        h264_source.assert_not_called()
+
+    def test_non_integer_h264_fps_is_rejected(self):
+        config = make_config()
+        config["fps"] = 15.5
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "state.json"
+            with (
+                mock.patch.object(
+                    visiongraph.argv_config, "resolve", return_value=config
+                ),
+                mock.patch.object(visiongraph.camera_select.discovery, "app_url", return_value="http://hub"),
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+                self.assertRaises(SystemExit),
+            ):
+                visiongraph.main(
+                    [
+                        "--marker-area",
+                        "600x400",
+                        "--output",
+                        str(output),
+                    ]
+                )
+        self.assertIn("H.264 FPS must be a positive integer", stderr.getvalue())
+
+    def test_missing_h264_dependencies_is_an_actionable_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "state.json"
+            with (
+                mock.patch.object(
+                    visiongraph.argv_config, "resolve", return_value=make_config()
+                ),
+                mock.patch.object(
+                    visiongraph.camera_select,
+                    "h264_url",
+                    return_value="ws://hub/h264-ws/2",
+                ),
+                mock.patch.object(
+                    visiongraph.sources,
+                    "require_h264_dependencies",
+                    side_effect=RuntimeError(
+                        "H.264 live streaming requires the 'av' and 'websockets' "
+                        "packages; pass --source mjpeg"
+                    ),
+                ),
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+                self.assertRaises(SystemExit),
+            ):
+                visiongraph.main(
+                    [
+                        "--marker-area",
+                        "600x400",
+                        "--output",
+                        str(output),
+                    ]
+                )
+        self.assertIn("--source mjpeg", stderr.getvalue())
 
 
 class SinkArgumentTests(unittest.TestCase):

@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from flask import Flask, jsonify, send_file, send_from_directory
+from flask import Flask, jsonify, send_from_directory
 
 import argv_config
 import camera_select
@@ -46,8 +46,7 @@ class VisionProcessor:
         camera_id=None,
         resolution=None,
         state_path=None,
-        debug_frames=None,
-        debug_width=None,
+        source="h264",
         roi_detection=False,
         previous_with_roi=False,
         geometric_detection=False,
@@ -60,8 +59,9 @@ class VisionProcessor:
         self.camera_id = str(camera_id) if camera_id else None
         self.resolution = tuple(resolution) if resolution else None
         self.state_path = Path(state_path) if state_path else STATE_PATH
-        self.debug_frames = Path(debug_frames) if debug_frames else None
-        self.debug_width = int(debug_width) if debug_width else None
+        if source not in ("h264", "mjpeg"):
+            raise ValueError(f"unsupported source {source!r}")
+        self.source = source
         self.roi_detection = bool(roi_detection)
         self.previous_with_roi = bool(previous_with_roi)
         self.geometric_detection = bool(geometric_detection)
@@ -152,7 +152,7 @@ class VisionProcessor:
             "--sink",
             "json",
             "--source",
-            "mjpeg",
+            self.source,
             "--hub-url",
             HUB_URL,
             "--camera-id",
@@ -166,10 +166,6 @@ class VisionProcessor:
             "--output",
             str(self.state_path),
         ]
-        if self.debug_frames is not None:
-            command += ["--debug-frames", str(self.debug_frames)]
-            if self.debug_width:
-                command += ["--debug-width", str(self.debug_width)]
         if self.roi_detection:
             command += ["--roi-detection"]
             if self.previous_with_roi:
@@ -240,13 +236,6 @@ def create_app(processor):
     def index():
         return send_from_directory(WEB_DIR, "index.html")
 
-    @app.get("/debug/snapshot.jpg")
-    def debug_snapshot():
-        debug_frames = getattr(processor, "debug_frames", None)
-        if debug_frames is None or not debug_frames.exists():
-            return jsonify({"error": "debug frames disabled"}), 404
-        return send_file(debug_frames, mimetype="image/jpeg")
-
     @app.get("/api/state")
     def state():
         return jsonify(processor.state_json())
@@ -278,8 +267,12 @@ def main(argv=None):
     parser.add_argument("--height", type=float, required=True)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=5000)
-    parser.add_argument("--debug-frames")
-    parser.add_argument("--debug-width", type=int, default=640)
+    parser.add_argument(
+        "--source",
+        choices=["h264", "mjpeg"],
+        default="h264",
+        help="live camera stream type (default h264)",
+    )
     parser.add_argument("--roi-detection", action="store_true")
     parser.add_argument("--previous-with-roi", action="store_true")
     parser.add_argument("--geometric-detection", action="store_true")
@@ -300,8 +293,7 @@ def main(argv=None):
         fps=config["fps"],
         camera_id=config["camera_id"],
         resolution=config["resolution"],
-        debug_frames=args.debug_frames,
-        debug_width=args.debug_width,
+        source=args.source,
         roi_detection=args.roi_detection,
         previous_with_roi=args.previous_with_roi,
         geometric_detection=args.geometric_detection,

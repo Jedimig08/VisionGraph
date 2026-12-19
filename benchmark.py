@@ -1,4 +1,4 @@
-"""VisionGraph benchmark over the live MJPEG stream or local video fixtures.
+"""VisionGraph benchmark over the live H.264/MJPEG stream or local video fixtures.
 
 Live mode drives the real ``visiongraph.main()`` entrypoint in-process for every
 advertised >=640x480 resolution of one explicit camera, all three detection
@@ -73,6 +73,7 @@ CSV_FIELDS = (
     "over_budget_frames",
     "failure_reason",
     "source",
+    "stream_source",
     "video",
     "source_resolution",
     "video_fps",
@@ -113,12 +114,24 @@ def build_parser():
     parser = argparse.ArgumentParser(
         description=(
             "Benchmark realtime VisionGraph detection modes over the CommandHub "
-            "MJPEG stream."
+            "camera stream."
         )
     )
     parser.add_argument(
         "--camera-id",
         help="CommandHub camera id to benchmark (live mode; optional filter with --video)",
+    )
+    parser.add_argument(
+        "--source",
+        choices=["h264", "mjpeg"],
+        default="h264",
+        help="live camera stream type (default h264)",
+    )
+    parser.add_argument(
+        "--bitrate",
+        type=int,
+        default=camera_select.DEFAULT_H264_BITRATE,
+        help="H.264 target bitrate in bits per second",
     )
     parser.add_argument(
         "--marker-area",
@@ -285,7 +298,15 @@ def build_video_run_matrix(
     return runs
 
 
-def build_argv(run, camera_id, marker_area, output, hub_url=None):
+def build_argv(
+    run,
+    camera_id,
+    marker_area,
+    output,
+    hub_url=None,
+    source="h264",
+    bitrate=camera_select.DEFAULT_H264_BITRATE,
+):
     width, height = run.marker_area if run.marker_area is not None else marker_area
     if run.video:
         argv = [
@@ -313,6 +334,8 @@ def build_argv(run, camera_id, marker_area, output, hub_url=None):
         str(output),
         "--camera-id",
         str(camera_id),
+        "--source",
+        source,
         "--res",
         run.resolution,
         "--fps",
@@ -320,6 +343,8 @@ def build_argv(run, camera_id, marker_area, output, hub_url=None):
         "--marker-area",
         f"{width:g}x{height:g}",
     ]
+    if source == "h264":
+        argv.extend(["--bitrate", str(int(bitrate))])
     if hub_url:
         argv.extend(["--hub-url", hub_url])
     argv.extend(run.flags)
@@ -381,6 +406,7 @@ class Recorder:
         measure_video_seconds=MEASURE_VIDEO_SECONDS,
     ):
         self.camera_id = str(camera_id)
+        self.live_source = "h264"
         self.measure_seconds = float(measure_seconds)
         self.measure_video_seconds = float(measure_video_seconds)
         self.calibration_timeout = float(calibration_timeout)
@@ -694,6 +720,7 @@ class Recorder:
             "over_budget_frames": over_budget,
             "failure_reason": reason,
             "source": "video" if run.video else "camera",
+            "stream_source": "video" if run.video else self.live_source,
             "video": Path(run.video).name if run.video else "",
             "source_resolution": run.source_resolution or run.resolution,
             "video_fps": (
@@ -985,6 +1012,11 @@ def install_instrumentation(recorder):
         lambda original, *a, **k: recorder.read_call(original, *a, **k),
     )
     patch(
+        sources.H264WebSocketSource,
+        "read",
+        lambda original, *a, **k: recorder.read_call(original, *a, **k),
+    )
+    patch(
         sources.DownscaleSource,
         "read",
         lambda original, *a, **k: recorder.read_call(original, *a, **k),
@@ -1012,12 +1044,15 @@ def run_matrix(
     ui,
     workdir,
     hub_url=None,
+    source="h264",
+    bitrate=camera_select.DEFAULT_H264_BITRATE,
     main_func=None,
 ):
     """Run every spec, write CSV incrementally, and keep going after failures."""
     if main_func is None:
         main_func = visiongraph.main
     recorder.on_tick = ui.tick
+    recorder.live_source = source
     rows = []
     total = len(runs)
     for index, run in enumerate(runs, 1):
@@ -1027,7 +1062,13 @@ def run_matrix(
         recorder.reset(run)
         ui.begin_run(index, total, run)
         argv = build_argv(
-            run, camera_id, marker_area, state_path, hub_url=hub_url
+            run,
+            camera_id,
+            marker_area,
+            state_path,
+            hub_url=hub_url,
+            source=source,
+            bitrate=bitrate,
         )
         error = None
         try:
@@ -1054,6 +1095,8 @@ def main(argv=None):
         or float(args.measure_video_seconds) <= 0
     ):
         parser.error("--measure-video-seconds must be a positive finite number")
+    if args.bitrate <= 0:
+        parser.error("--bitrate must be a positive integer")
 
     if args.video:
         try:
@@ -1075,6 +1118,11 @@ def main(argv=None):
             parser.error("--marker-area is required unless --video is used")
         if args.hub_url:
             discovery.use_static_url(args.hub_url)
+        if args.source == "h264":
+            try:
+                sources.require_h264_dependencies()
+            except RuntimeError as exc:
+                parser.error(str(exc))
         try:
             camera, resolutions = select_target_camera(args, parser)
         except BenchmarkError as exc:
@@ -1112,6 +1160,8 @@ def main(argv=None):
                 ui=ui,
                 workdir=Path(tmp),
                 hub_url=hub_url,
+                source=args.source,
+                bitrate=args.bitrate,
             )
     finally:
         uninstall_instrumentation()

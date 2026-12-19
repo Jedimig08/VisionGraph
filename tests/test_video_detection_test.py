@@ -26,7 +26,7 @@ def write_clip(path, size=(64, 48), fps=15.0, frames=5):
     try:
         for index in range(frames):
             writer.write(
-                np.full((size[1], size[0], 3), index * 20, dtype=np.uint8)
+                np.full((size[1], size[0], 3), (index * 20) % 256, dtype=np.uint8)
             )
     finally:
         writer.release()
@@ -131,6 +131,108 @@ class ParserAndModeTests(unittest.TestCase):
         self.assertFalse(geometric["previous_with_roi"])
         self.assertTrue(geometric["geometric_detection"])
 
+    def test_measure_video_seconds_default_and_validation(self):
+        args = video_detection_test.build_parser().parse_args([])
+        self.assertEqual(args.measure_video_seconds, 8.0)
+        self.assertEqual(
+            video_detection_test._validate_measure_seconds("2.5"), 2.5
+        )
+        for value in ("0", "-1", "nan", "inf", "bad"):
+            with self.subTest(value=value), self.assertRaises(
+                video_detection_test.DetectionTestError
+            ):
+                video_detection_test._validate_measure_seconds(value)
+        with self.assertRaises(SystemExit):
+            video_detection_test.build_parser().parse_args(
+                ["--measure-video-seconds", "0"]
+            )
+
+
+class FlushBuffer(io.StringIO):
+    def __init__(self):
+        super().__init__()
+        self.flushes = 0
+
+    def flush(self):
+        self.flushes += 1
+        super().flush()
+
+
+class TTYBuffer(FlushBuffer):
+    def isatty(self):
+        return True
+
+
+class DetectionUITests(unittest.TestCase):
+    def make_row(self, passed, reasons=()):
+        return {
+            "passed": passed,
+            "reasons": list(reasons),
+            "mode": "previous",
+            "target": "640x480",
+            "live_frames": 4,
+            "calibrated_ratio": 1.0,
+            "marker4_ratio": 1.0 if passed else 0.5,
+            "valid_ratio": 1.0 if passed else 0.75,
+            "measured_video_seconds": 8.0,
+        }
+
+    def make_case(self):
+        return {"mode": "previous", "target": "640x480"}
+
+    def test_plain_stream_prints_progress_results_and_reasons(self):
+        stream = FlushBuffer()
+        ui = video_detection_test.DetectionUI(
+            stream=stream, measure_seconds=8.0, plain_interval=0.0
+        )
+        ui.announce(2)
+        ui.begin_case(1, 2, self.make_case())
+        ui.tick(
+            video_detection_test.CaseProgress(
+                phase="measuring", elapsed_video=3.2
+            )
+        )
+        pass_row = self.make_row(True)
+        fail_row = self.make_row(False, ["valid pose missing"])
+        ui.finish_case(1, 2, pass_row)
+        ui.begin_case(2, 2, self.make_case())
+        ui.finish_case(2, 2, fail_row)
+        ui.summary([pass_row, fail_row])
+        output = stream.getvalue()
+        self.assertIn("VisionGraph Realtime Video Detection", output)
+        self.assertIn(
+            "collected 2 cases, measuring 8s after calibration", output
+        )
+        self.assertIn("measuring 03.2/8.0s", output)
+        self.assertIn("PASS [1/2] previous 640x480", output)
+        self.assertIn("FAIL [2/2] previous 640x480", output)
+        self.assertIn("- valid pose missing", output)
+        self.assertIn("1 passed, 1 failed", output)
+        self.assertGreater(stream.flushes, 0)
+
+    def test_tty_redraws_and_clears_live_block(self):
+        stream = TTYBuffer()
+        ui = video_detection_test.DetectionUI(
+            stream=stream, measure_seconds=8.0, tty_interval=0.0
+        )
+        ui.announce(1)
+        ui.begin_case(1, 1, self.make_case())
+        ui.tick(
+            video_detection_test.CaseProgress(
+                phase="measuring", elapsed_video=4.0
+            )
+        )
+        row = self.make_row(True)
+        ui.finish_case(1, 1, row)
+        ui.summary([row])
+        output = stream.getvalue()
+        self.assertIn("\x1b[2K", output)
+        self.assertIn("\x1b[2A", output)
+        self.assertIn("measuring 04.0/8.0s", output)
+        self.assertIn("PASS [1/1]", output)
+        self.assertIn("1 passed, 0 failed", output)
+        self.assertGreater(stream.flushes, 0)
+
 
 class RunCaseTests(unittest.TestCase):
     def test_fake_pipeline_satisfies_each_mode(self):
@@ -148,7 +250,11 @@ class RunCaseTests(unittest.TestCase):
                     new=FakePipeline,
                 ):
                     row = video_detection_test.run_case(
-                        video, (64, 48), mode, (600.0, 400.0)
+                        video,
+                        (64, 48),
+                        mode,
+                        (600.0, 400.0),
+                        measure_seconds=0.2,
                     )
                 self.assertTrue(row["passed"], row["reasons"])
                 self.assertEqual(row["mode"], mode)
@@ -157,6 +263,10 @@ class RunCaseTests(unittest.TestCase):
                 self.assertEqual(row["marker4_ratio"], 1.0)
                 self.assertEqual(row["valid_ratio"], 1.0)
                 self.assertEqual(row["full_scan_calls"], 0)
+                self.assertEqual(row["stop_reason"], "measured")
+                self.assertAlmostEqual(
+                    row["measured_video_seconds"], 0.2, places=3
+                )
                 if mode == "previous":
                     self.assertGreater(row["aruco_full_calls"], 0)
                 elif mode == "previous-with-ROI":
@@ -166,6 +276,76 @@ class RunCaseTests(unittest.TestCase):
                     self.assertEqual(row["modes_seen"], ["geometric-roi"])
                     self.assertEqual(row["aruco_calls"], 0)
                     self.assertEqual(row["aruco_full_calls"], 0)
+
+    def test_measurement_window_stops_before_end_of_long_clip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            video = Path(directory) / "clip.avi"
+            write_clip(video, frames=60)
+            with mock.patch.object(
+                video_detection_test.pipeline,
+                "VisionPipeline",
+                new=FakePipeline,
+            ):
+                row = video_detection_test.run_case(
+                    video,
+                    (64, 48),
+                    "previous",
+                    (600.0, 400.0),
+                    measure_seconds=0.2,
+                )
+        self.assertTrue(row["passed"], row["reasons"])
+        self.assertEqual(row["stop_reason"], "measured")
+        self.assertLess(row["live_frames"], 60)
+        self.assertAlmostEqual(row["measured_video_seconds"], 0.2, places=3)
+
+    def test_short_clip_fails_measurement_window(self):
+        with tempfile.TemporaryDirectory() as directory:
+            video = Path(directory) / "clip.avi"
+            write_clip(video, frames=3)
+            with mock.patch.object(
+                video_detection_test.pipeline,
+                "VisionPipeline",
+                new=FakePipeline,
+            ):
+                row = video_detection_test.run_case(
+                    video,
+                    (64, 48),
+                    "previous",
+                    (600.0, 400.0),
+                    measure_seconds=1.0,
+                )
+        self.assertFalse(row["passed"])
+        self.assertEqual(row["stop_reason"], "video ended")
+        self.assertTrue(
+            any("video ended after" in reason for reason in row["reasons"]),
+            row["reasons"],
+        )
+
+    def test_progress_callback_reports_bootstrap_and_measurement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            video = Path(directory) / "clip.avi"
+            write_clip(video, frames=10)
+            phases = []
+            with mock.patch.object(
+                video_detection_test.pipeline,
+                "VisionPipeline",
+                new=FakePipeline,
+            ):
+                row = video_detection_test.run_case(
+                    video,
+                    (64, 48),
+                    "previous-with-ROI",
+                    (600.0, 400.0),
+                    measure_seconds=0.2,
+                    on_progress=lambda state: phases.append(
+                        (state.phase, state.elapsed_video)
+                    ),
+                )
+        self.assertTrue(row["passed"], row["reasons"])
+        self.assertIn("bootstrap", [phase for phase, _ in phases])
+        measuring = [elapsed for phase, elapsed in phases if phase == "measuring"]
+        self.assertTrue(measuring)
+        self.assertGreaterEqual(max(measuring), 0.2)
 
     def test_uncalibrated_clip_fails_with_reasons(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -177,7 +357,11 @@ class RunCaseTests(unittest.TestCase):
                 new=NeverCalibratedPipeline,
             ):
                 row = video_detection_test.run_case(
-                    video, (64, 48), "previous", (600.0, 400.0)
+                    video,
+                    (64, 48),
+                    "previous",
+                    (600.0, 400.0),
+                    measure_seconds=0.2,
                 )
         self.assertFalse(row["passed"])
         self.assertTrue(
@@ -196,7 +380,11 @@ class RunCaseTests(unittest.TestCase):
                 new=NeverCalibratedPipeline,
             ):
                 row = video_detection_test.run_case(
-                    video, (64, 48), "geometric", (600.0, 400.0)
+                    video,
+                    (64, 48),
+                    "geometric",
+                    (600.0, 400.0),
+                    measure_seconds=0.2,
                 )
         self.assertFalse(row["passed"])
         self.assertIn(
@@ -208,7 +396,7 @@ class RunCaseTests(unittest.TestCase):
 class RunAllTests(unittest.TestCase):
     def make_fixture(self, directory):
         video = Path(directory) / "clip.avi"
-        write_clip(video, size=(640, 480), frames=3)
+        write_clip(video, size=(640, 480), frames=6)
         video_fixtures.save_metadata(
             video,
             {
@@ -231,6 +419,7 @@ class RunAllTests(unittest.TestCase):
                 fit="crop",
                 max_frames=None,
                 min_coverage=0.8,
+                measure_video_seconds=0.2,
             )
             buffer = io.StringIO()
             with mock.patch.object(
@@ -244,6 +433,8 @@ class RunAllTests(unittest.TestCase):
         self.assertIn("640x480", output)
         self.assertNotIn("320x240", output)
         self.assertIn("marker area 600x400 mm", output)
+        self.assertIn("collected 1 cases", output)
+        self.assertIn("measuring 0.2s after calibration", output)
         self.assertIn("1 passed, 0 failed", output)
 
     def test_run_all_res_filter_and_no_targets(self):
@@ -257,6 +448,7 @@ class RunAllTests(unittest.TestCase):
                 fit="crop",
                 max_frames=None,
                 min_coverage=0.8,
+                measure_video_seconds=0.2,
             )
             with self.assertRaises(video_fixtures.VideoFixtureError):
                 video_detection_test.run_all(args)
@@ -280,6 +472,7 @@ class RunAllTests(unittest.TestCase):
                 fit="crop",
                 max_frames=None,
                 min_coverage=0.8,
+                measure_video_seconds=0.2,
             )
             with self.assertRaisesRegex(
                 video_fixtures.VideoFixtureError, "marker_area"
