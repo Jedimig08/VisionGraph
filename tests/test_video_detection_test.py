@@ -260,6 +260,15 @@ class RunCaseTests(unittest.TestCase):
                 self.assertEqual(row["mode"], mode)
                 self.assertEqual(row["target"], "64x48")
                 self.assertGreater(row["live_frames"], 0)
+                self.assertGreater(row["wall_seconds"], 0)
+                self.assertAlmostEqual(
+                    row["detection_fps"],
+                    row["live_frames"] / row["wall_seconds"],
+                )
+                self.assertAlmostEqual(
+                    row["realtime_factor"],
+                    row["measured_video_seconds"] / row["wall_seconds"],
+                )
                 self.assertEqual(row["marker4_ratio"], 1.0)
                 self.assertEqual(row["valid_ratio"], 1.0)
                 self.assertEqual(row["full_scan_calls"], 0)

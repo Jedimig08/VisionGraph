@@ -175,7 +175,10 @@ class DetectionUI:
             f"calibrated={row['calibrated_ratio']:.0%} "
             f"marker4={row['marker4_ratio']:.0%} "
             f"pose={row['valid_ratio']:.0%} "
-            f"measured={row.get('measured_video_seconds', 0.0):.1f}s"
+            f"measured={row.get('measured_video_seconds', 0.0):.1f}s "
+            f"detection={row.get('detection_fps', 0.0):.1f}fps "
+            f"({row.get('realtime_factor', 0.0):.2f}x realtime, "
+            f"{row.get('wall_seconds', 0.0):.2f}s wall)"
         )
 
     def _case_fraction(self, state, now):
@@ -449,6 +452,11 @@ def run_case(
                     )
 
         counts, original_find, original_aruco = _instrument_live(pipe, target)
+        # Wall-clock time for the live loop only (bootstrap/calibration
+        # excluded): detection fps = live frames / wall seconds.  This
+        # includes decode and any downscaling, i.e. the full per-frame
+        # cost of replaying at this resolution and mode.
+        live_started_wall = time.perf_counter()
         try:
             while bootstrap_done:
                 if (
@@ -499,6 +507,7 @@ def run_case(
                         bootstrap_frames=bootstrap_frames,
                     )
         finally:
+            wall_seconds = time.perf_counter() - live_started_wall
             _restore_live(pipe, original_find, original_aruco)
 
         if live_frames == 0:
@@ -600,6 +609,15 @@ def run_case(
             "modes_seen": sorted(mode for mode in modes_seen if mode),
             "measure_video_seconds": measure_seconds,
             "measured_video_seconds": measured_video_seconds,
+            "wall_seconds": wall_seconds,
+            "detection_fps": (
+                live_frames / wall_seconds if wall_seconds > 0 else 0.0
+            ),
+            "realtime_factor": (
+                measured_video_seconds / wall_seconds
+                if wall_seconds > 0
+                else 0.0
+            ),
             "stop_reason": stop_reason,
         }
     finally:
