@@ -287,11 +287,14 @@ class MjpegSource:
 
 
 class VideoFileSource:
-    """Read frames from a local recording with deterministic video time.
+    """Read frames from a local recording with per-frame video time.
 
-    ``time`` advances by ``1 / fps`` per returned frame regardless of how fast
-    the host can decode, so calibration latching and tracker expiry are
-    reproducible on the PC and the phone.
+    ``time`` is each frame's own presentation timestamp
+    (``CAP_PROP_POS_MSEC``), so variable-frame-rate recordings keep their
+    real frame spacing regardless of how fast the host can decode.  When a
+    backend reports no usable timestamp, time falls back to
+    ``frames_read / fps``.  Either way calibration latching and tracker
+    expiry are reproducible on the PC and the phone.
     """
 
     is_video = True
@@ -304,6 +307,8 @@ class VideoFileSource:
         self._closed = False
         self._first_frame = None
         self._frames_read = 0
+        self._loop_offset = 0.0
+        self._last_time = 0.0
         self.width = 0
         self.height = 0
         self.fps = 30.0
@@ -325,9 +330,13 @@ class VideoFileSource:
         self.fps = fps if fps > 0 and np.isfinite(fps) else 30.0
         self.frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
         self._frames_read = 0
+        self._loop_offset = 0.0
+        self._last_time = 0.0
         self.time = 0.0
         self._first_frame = None
+        self._first_frame_time = None
         if self.width <= 0 or self.height <= 0:
+            self._first_frame_time = self._capture_time(capture)
             ok, frame = capture.read()
             if not ok:
                 raise video_fixtures.VideoFixtureError(
@@ -336,22 +345,51 @@ class VideoFileSource:
             self._first_frame = frame
             self.height, self.width = frame.shape[:2]
 
+    @staticmethod
+    def _capture_time(capture):
+        """Presentation time (seconds) of the next frame, or None."""
+        try:
+            msec = float(capture.get(cv2.CAP_PROP_POS_MSEC))
+        except (TypeError, ValueError):
+            return None
+        if msec < 0 or not np.isfinite(msec):
+            return None
+        return msec / 1000.0
+
+    def _frame_time(self, timestamp):
+        if timestamp is None:
+            candidate = self._loop_offset + self._frames_read / self.fps
+        else:
+            candidate = self._loop_offset + timestamp
+        # Timestamps must never go backwards (some backends report the
+        # position of the next frame, or repeat a value).
+        self.time = max(candidate, self._last_time)
+        self._last_time = self.time
+        return self.time
+
     def read(self):
         if self._closed or self._capture is None:
             return None
         if self._first_frame is not None:
             frame = self._first_frame
+            timestamp = self._first_frame_time
             self._first_frame = None
+            self._first_frame_time = None
         else:
+            timestamp = self._capture_time(self._capture)
             ok, frame = self._capture.read()
             if not ok:
                 if not self.loop:
                     return None
+                # Continue the clock across the wrap instead of restarting
+                # at zero, so tracker expiry sees continuous time.
+                self._loop_offset = self._last_time + 1.0 / self.fps
                 self._capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                timestamp = self._capture_time(self._capture)
                 ok, frame = self._capture.read()
                 if not ok:
                     return None
-        self.time = self._frames_read / self.fps
+        self._frame_time(timestamp)
         self._frames_read += 1
         return frame
 

@@ -346,6 +346,49 @@ def write_test_video(path, size=(64, 48), fps=15.0, frames=4):
         writer.release()
 
 
+class FakeCapture:
+    """Minimal VideoCapture stand-in with scripted per-frame timestamps."""
+
+    def __init__(self, frames, timestamps_ms, fps=30.0):
+        self._frames = list(frames)
+        self._timestamps = list(timestamps_ms)
+        self._fps = fps
+        self._index = 0
+
+    def isOpened(self):
+        return True
+
+    def get(self, prop):
+        if prop == sources.cv2.CAP_PROP_FRAME_WIDTH:
+            return 64
+        if prop == sources.cv2.CAP_PROP_FRAME_HEIGHT:
+            return 48
+        if prop == sources.cv2.CAP_PROP_FPS:
+            return self._fps
+        if prop == sources.cv2.CAP_PROP_FRAME_COUNT:
+            return len(self._frames)
+        if prop == sources.cv2.CAP_PROP_POS_MSEC:
+            if self._index < len(self._timestamps):
+                return self._timestamps[self._index]
+            return -1.0
+        return 0
+
+    def read(self):
+        if self._index >= len(self._frames):
+            return False, None
+        frame = self._frames[self._index]
+        self._index += 1
+        return True, frame
+
+    def set(self, prop, value):
+        if prop == sources.cv2.CAP_PROP_POS_FRAMES:
+            self._index = int(value)
+        return True
+
+    def release(self):
+        pass
+
+
 class VideoFileSourceTests(unittest.TestCase):
     def test_reads_frames_with_deterministic_time_and_native_metadata(self):
         import tempfile
@@ -371,6 +414,46 @@ class VideoFileSourceTests(unittest.TestCase):
             self.assertAlmostEqual(source.time, 0.0)
             source.close()
             self.assertIsNone(source.read())
+
+    def test_uses_each_frames_real_timestamp_for_variable_fps(self):
+        # Frames at 0ms, 10ms, 200ms: spacing is not 1/fps.
+        capture = FakeCapture(
+            frames=["a", "b", "c"], timestamps_ms=[0.0, 10.0, 200.0], fps=30.0
+        )
+        with mock.patch.object(sources.cv2, "VideoCapture", return_value=capture):
+            source = sources.VideoFileSource("clip.mp4")
+            times = []
+            for _ in range(3):
+                self.assertIsNotNone(source.read())
+                times.append(source.time)
+            self.assertEqual(times, [0.0, 0.01, 0.2])
+            source.close()
+
+    def test_falls_back_to_frame_count_over_fps_without_timestamps(self):
+        capture = FakeCapture(
+            frames=["a", "b", "c"], timestamps_ms=[-1.0, -1.0, -1.0], fps=10.0
+        )
+        with mock.patch.object(sources.cv2, "VideoCapture", return_value=capture):
+            source = sources.VideoFileSource("clip.mp4")
+            times = []
+            for _ in range(3):
+                self.assertIsNotNone(source.read())
+                times.append(source.time)
+            self.assertEqual(times, [0.0, 0.1, 0.2])
+            source.close()
+
+    def test_time_never_goes_backwards(self):
+        capture = FakeCapture(
+            frames=["a", "b", "c"], timestamps_ms=[0.0, 100.0, 50.0], fps=30.0
+        )
+        with mock.patch.object(sources.cv2, "VideoCapture", return_value=capture):
+            source = sources.VideoFileSource("clip.mp4")
+            times = []
+            for _ in range(3):
+                self.assertIsNotNone(source.read())
+                times.append(source.time)
+            self.assertEqual(times, [0.0, 0.1, 0.1])
+            source.close()
 
     def test_loop_wraps_back_to_first_frame(self):
         import tempfile
