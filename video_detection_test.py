@@ -141,6 +141,11 @@ class DetectionUI:
             + "=" * 16
             + "\n"
         )
+        total_frames = sum(row.get("live_frames", 0) for row in rows)
+        total_wall = sum(row.get("wall_seconds", 0.0) for row in rows)
+        if total_wall > 0:
+            average_fps = total_frames / total_wall
+            self._write(f"Average detection: {average_fps:.1f} fps\n")
 
     def _progress_line(self, index, state, now):
         completed = index - 1
@@ -175,10 +180,7 @@ class DetectionUI:
             f"calibrated={row['calibrated_ratio']:.0%} "
             f"marker4={row['marker4_ratio']:.0%} "
             f"pose={row['valid_ratio']:.0%} "
-            f"measured={row.get('measured_video_seconds', 0.0):.1f}s "
-            f"detection={row.get('detection_fps', 0.0):.1f}fps "
-            f"({row.get('realtime_factor', 0.0):.2f}x realtime, "
-            f"{row.get('wall_seconds', 0.0):.2f}s wall)"
+            f"measured={row.get('measured_video_seconds', 0.0):.1f}s"
         )
 
     def _case_fraction(self, state, now):

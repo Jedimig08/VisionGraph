@@ -175,6 +175,7 @@ class DetectionUITests(unittest.TestCase):
             "marker4_ratio": 1.0 if passed else 0.5,
             "valid_ratio": 1.0 if passed else 0.75,
             "measured_video_seconds": 8.0,
+            "wall_seconds": 0.5,
         }
 
     def make_case(self):
@@ -208,6 +209,7 @@ class DetectionUITests(unittest.TestCase):
         self.assertIn("FAIL [2/2] previous 640x480", output)
         self.assertIn("- valid pose missing", output)
         self.assertIn("1 passed, 1 failed", output)
+        self.assertIn("Average detection: 8.0 fps", output)
         self.assertGreater(stream.flushes, 0)
 
     def test_tty_redraws_and_clears_live_block(self):
