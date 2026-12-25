@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 import sources
+import video_fixtures
 
 
 def make_jpeg(value):
@@ -368,8 +369,9 @@ class FakeCapture:
         if prop == sources.cv2.CAP_PROP_FRAME_COUNT:
             return len(self._frames)
         if prop == sources.cv2.CAP_PROP_POS_MSEC:
-            if self._index < len(self._timestamps):
-                return self._timestamps[self._index]
+            index = self._index - 1
+            if 0 <= index < len(self._timestamps):
+                return self._timestamps[index]
             return -1.0
         return 0
 
@@ -427,6 +429,41 @@ class VideoFileSourceTests(unittest.TestCase):
                 self.assertIsNotNone(source.read())
                 times.append(source.time)
             self.assertEqual(times, [0.0, 0.01, 0.2])
+            source.close()
+
+    def test_uses_timestamps_sidecar_for_variable_fps(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "clip.avi"
+            write_test_video(path, size=(64, 48), fps=15.0, frames=4)
+            times = [0.0, 0.02, 0.31, 0.35]
+            video_fixtures.save_timestamps(path, times)
+            source = sources.VideoFileSource(path)
+            read_times = []
+            for _ in range(4):
+                self.assertIsNotNone(source.read())
+                read_times.append(source.time)
+            self.assertEqual(read_times, times)
+            source.close()
+
+    def test_timestamps_sidecar_continues_clock_across_loop(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "clip.avi"
+            write_test_video(path, size=(64, 48), fps=15.0, frames=3)
+            video_fixtures.save_timestamps(path, [0.0, 0.1, 0.5])
+            source = sources.VideoFileSource(path, loop=True)
+            read_times = []
+            for _ in range(5):
+                self.assertIsNotNone(source.read())
+                read_times.append(source.time)
+            self.assertEqual(read_times[:3], [0.0, 0.1, 0.5])
+            self.assertGreater(read_times[3], 0.5)
+            self.assertAlmostEqual(read_times[4] - read_times[3], 0.1)
             source.close()
 
     def test_falls_back_to_frame_count_over_fps_without_timestamps(self):

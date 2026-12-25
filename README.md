@@ -150,8 +150,7 @@ python record_video.py --camera-id 2 --marker-area 600x400 \
 ```
 
 For each clip it writes a JSON sidecar listing the recorded marker area, stream
-source, bitrate, and every advertised resolution, plus a plain
-`camera<id>_resolutions.txt` list.
+source, bitrate, and every advertised resolution.
 `--video-dir` or `VISIONGRAPH_VIDEO_DIR` overrides the default `<repo>/videos/`
 folder. Recordings and sidecars stay local: `videos/` and video extensions are
 gitignored and must not be committed.
@@ -165,16 +164,31 @@ python record_video.py --phone --camera-id 2 --marker-area 600x400 \
 ```
 
 Termux records the H.264 stream over its loopback CommandHub, remuxes the raw
-Annex B stream to MP4 with `ffmpeg -c:v copy`, and writes the sidecar and
-resolution list locally on the phone. The PC streams progress over SSH, pauses
-`visiongraph-service` for the recording (restarting it afterward), copies the
-clip, sidecar, and list into `--video-dir` with `scp`, and removes the phone's
-temporary recording directory (`--keep-phone-files` keeps it). `--phone` requires
-`--source h264` and `--codec auto`; `--phone-dir` overrides the phone checkout
-(default `~/VisionGraph`). Playback timing follows the phone's frame arrival
-times, so clips keep the realtime recording length even when CommandHub delivers
-fewer frames than requested at high resolutions. Termux needs `ffmpeg`, `ffprobe`,
-and `websockets`, installed by `termux/install.sh`.
+Annex B stream to MP4 with PyAV using each frame's real arrival timestamp (no
+padding or duplicated frames), and writes the sidecar locally on the phone. The
+PC streams progress over SSH, pauses `visiongraph-service` for the recording
+(restarting it afterward), copies the clip and sidecar into `--video-dir` with
+`scp`, and removes the phone's temporary recording directory
+(`--keep-phone-files` keeps it). `--phone` requires `--source h264` and
+`--codec auto`; `--phone-dir` overrides the phone checkout (default
+`~/VisionGraph`). `--seconds` is wall-clock recording time and `--fps` is only
+the requested camera rate: the actual delivered framerate is written to the
+sidecar as `fps` (also in the clip filename and MP4 container), along with the
+relative `frame_times` of every captured frame. Clips therefore play back at
+true realtime cadence even when CommandHub delivers far fewer frames than
+requested at high resolutions. Termux needs `ffmpeg`, `ffprobe`, `av`, and
+`websockets`, installed by `termux/install.sh`.
+
+To measure which resolutions the phone can actually capture in realtime, run
+`phone_resolution_test.py` directly in Termux:
+
+```
+python3 ~/VisionGraph/phone_resolution_test.py --camera-id 2 --fps 30 --seconds 8
+```
+
+It tests each advertised resolution, pauses and restarts the phone viewer,
+checks for black frames, and writes a JSON report to
+`phone_resolution_probe.json` in the current directory.
 
 Run the functional detection checks over every clip in the folder, every
 eligible resolution (`>=640x480` and no larger than the recording), and all
@@ -192,7 +206,18 @@ flushed every few seconds when output is piped. The checks exit non-zero if
 calibration is not reached and confirmed, if the clip ends before the window
 completes, if marker `4` or a valid pose is missing on more than
 `--min-coverage` (default 80%) of calibrated live frames, or if a ROI mode scans
-the full frame again. They assert no timing values.
+  the full frame again. They assert no timing values. A case that cannot
+  calibrate stops after 120 frames or 15s of video time instead of replaying
+  the whole clip. ArUco threshold windows, CLAHE tiles, geometric blob/candidate
+  filters, ROI box sizes, and subpixel refinement parameters all scale with
+  frame resolution (base 960px), so detection runs at full resolution without
+  downscaling; geometric bootstrap also accepts ArUco corners when subpixel box
+  refinement fails. Each non-native target
+  resolution is generated once as a cached MP4 under `videos/.downscaled/`
+  (regenerated only when the source clip changes) with a
+  `<variant>.timestamps.json` sidecar preserving each frame's real presentation
+  time. Detection cases replay those files directly with no per-frame resizing,
+  so every mode sees identical frames and variable-fps timing is kept.
 
 For performance, add `--video` to `benchmark.py`:
 
@@ -207,7 +232,9 @@ sidecar marker area (`--marker-area` overrides it), and measures the pipeline in
 wall time over a fixed window of video seconds after calibration. Pipeline
 timestamps advance deterministically with the video frame clock. `--fit crop`
 (default) center-crops to the target aspect ratio before resizing; `--fit
-stretch` resizes without cropping. `visiongraph.py --source video --video PATH
+stretch` resizes without cropping; `--fit pad` preserves the source aspect ratio
+and pads the remaining border with black so no corner markers are cut off.
+`visiongraph.py --source video --video PATH
 [--res WxH] [--fit crop|stretch]` replays a single clip using its sidecar marker
 area unless `--marker-area` is supplied.
 

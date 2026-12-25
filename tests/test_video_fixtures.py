@@ -119,16 +119,8 @@ class MetadataTests(unittest.TestCase):
                 with self.assertRaises(video_fixtures.VideoFixtureError):
                     video_fixtures.metadata_marker_area(metadata)
 
-    def test_write_resolution_list(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = video_fixtures.write_resolution_list(
-                tmp, 2, [(640, 480), (1280, 720)]
-            )
-            self.assertEqual(path, Path(tmp) / "camera2_resolutions.txt")
-            self.assertEqual(
-                path.read_text(encoding="utf-8"),
-                "640x480\n1280x720\n",
-            )
+    def test_write_resolution_list_is_removed(self):
+        self.assertFalse(hasattr(video_fixtures, "write_resolution_list"))
 
 
 class FolderTests(unittest.TestCase):
@@ -215,6 +207,178 @@ class ResizeTests(unittest.TestCase):
         self.assertEqual(stretched.shape, (24, 32, 3))
         with self.assertRaisesRegex(video_fixtures.VideoFixtureError, "larger"):
             video_fixtures.resize_frame(frame, (128, 96), fit="crop")
+
+    def test_resize_frame_pad_letterboxes_without_cropping(self):
+        frame = np.zeros((300, 400, 3), dtype=np.uint8)
+        frame[:37, :, :] = 200
+        frame[262:, :, :] = 200
+        result = video_fixtures.resize_frame(frame, (320, 180), fit="pad")
+        self.assertEqual(result.shape, (180, 320, 3))
+        np.testing.assert_allclose(result[:, :40, :].mean(), 0.0, atol=1.0)
+        np.testing.assert_allclose(result[:, 280:, :].mean(), 0.0, atol=1.0)
+        np.testing.assert_allclose(result[:20, 40:280, :].mean(), 200.0, atol=20.0)
+        np.testing.assert_allclose(result[160:, 40:280, :].mean(), 200.0, atol=20.0)
+        np.testing.assert_allclose(result[70:110, 40:280, :].mean(), 0.0, atol=1.0)
+
+    def test_pad_is_available_in_fit_modes_and_variant_names(self):
+        self.assertIn("pad", video_fixtures.FIT_MODES)
+        self.assertEqual(
+            video_fixtures.variant_path("clip.mp4", (640, 480), fit="pad").name,
+            "clip_640x480_pad.mp4",
+        )
+
+
+class VariantTests(unittest.TestCase):
+    def test_native_resolution_passthrough_creates_no_variant(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clip.mp4"
+            write_video(video, size=(64, 48), fps=15.0, frames=3)
+            result = video_fixtures.ensure_downscaled_variant(
+                video, (64, 48), fit="crop", printer=None
+            )
+            self.assertEqual(result, video)
+            self.assertFalse(
+                (Path(tmp) / video_fixtures.DOWNSCALED_DIR_NAME).exists()
+            )
+
+    def test_creates_cached_variant_with_timestamps_and_reuses_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clip.mp4"
+            write_video(video, size=(64, 48), fps=15.0, frames=3)
+            messages = []
+            variant = video_fixtures.ensure_downscaled_variant(
+                video, (32, 24), fit="crop", printer=messages.append
+            )
+            self.assertEqual(
+                variant,
+                Path(tmp)
+                / video_fixtures.DOWNSCALED_DIR_NAME
+                / "clip_32x24_crop.mp4",
+            )
+            self.assertTrue(variant.is_file())
+            self.assertTrue(
+                messages
+                and "Creating downscaled variant" in messages[0]
+            )
+            stamps = video_fixtures.load_timestamps(variant)
+            self.assertEqual(len(stamps), 3)
+            self.assertEqual(stamps[0], 0.0)
+
+            probe = video_fixtures.probe_video(variant)
+            self.assertEqual(probe["resolution"], (32, 24))
+            self.assertEqual(probe["frame_count"], 3)
+
+            mtime = variant.stat().st_mtime_ns
+            again = video_fixtures.ensure_downscaled_variant(
+                video, (32, 24), fit="crop", printer=messages.append
+            )
+            self.assertEqual(again, variant)
+            self.assertEqual(variant.stat().st_mtime_ns, mtime)
+            self.assertEqual(len(messages), 1)
+
+    def test_pad_variant_preserves_full_frame_and_timestamps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clip.mp4"
+            writer = cv2.VideoWriter(
+                str(video),
+                cv2.VideoWriter_fourcc(*"MJPG"),
+                15.0,
+                (64, 48),
+            )
+            try:
+                for _ in range(3):
+                    writer.write(np.full((48, 64, 3), 180, dtype=np.uint8))
+            finally:
+                writer.release()
+            variant = video_fixtures.ensure_downscaled_variant(
+                video, (32, 32), fit="pad", printer=None
+            )
+            self.assertEqual(variant.name, "clip_32x32_pad.mp4")
+            self.assertEqual(
+                video_fixtures.probe_video(variant)["resolution"], (32, 32)
+            )
+            self.assertEqual(len(video_fixtures.load_timestamps(variant)), 3)
+            capture = cv2.VideoCapture(str(variant))
+            ok, frame = capture.read()
+            capture.release()
+            self.assertTrue(ok)
+            np.testing.assert_allclose(frame[:3, :, :].mean(), 0.0, atol=2.0)
+            np.testing.assert_allclose(frame[10:22, :, :].mean(), 180.0, atol=5.0)
+
+    def test_source_update_regenerates_variant(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clip.mp4"
+            write_video(video, size=(64, 48), fps=15.0, frames=3)
+            variant = video_fixtures.ensure_downscaled_variant(
+                video, (32, 24), fit="stretch", printer=None
+            )
+            mtime = variant.stat().st_mtime_ns
+            os.utime(video, ns=(video.stat().st_atime_ns, mtime + 10_000_000))
+            again = video_fixtures.ensure_downscaled_variant(
+                video, (32, 24), fit="stretch", printer=None
+            )
+            self.assertEqual(again, variant)
+            self.assertGreater(variant.stat().st_mtime_ns, mtime)
+
+    def test_timestamps_sidecar_round_trip_and_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clip.mp4"
+            video.write_bytes(b"not a video")
+            self.assertIsNone(video_fixtures.load_timestamps(video))
+            path = video_fixtures.save_timestamps(video, [0.0, 0.05, 0.5])
+            self.assertEqual(path, video_fixtures.timestamps_path(video))
+            self.assertEqual(
+                video_fixtures.load_timestamps(video), [0.0, 0.05, 0.5]
+            )
+            path.write_text("[0.0, -1.0]", encoding="utf-8")
+            self.assertIsNone(video_fixtures.load_timestamps(video))
+            path.write_text("not json", encoding="utf-8")
+            self.assertIsNone(video_fixtures.load_timestamps(video))
+
+    def test_variant_preserves_variable_fps_frame_spacing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clip.mp4"
+            write_video(video, size=(64, 48), fps=15.0, frames=4)
+            irregular_ms = [0.0, 40.0, 380.0, 400.0]
+            original = video_fixtures.cv2.VideoCapture
+
+            class TimedCapture:
+                def __init__(self, path):
+                    self._capture = original(str(path))
+                    self._index = 0
+
+                def isOpened(self):
+                    return self._capture.isOpened()
+
+                def get(self, prop):
+                    if prop == video_fixtures.cv2.CAP_PROP_POS_MSEC:
+                        index = self._index - 1
+                        return (
+                            irregular_ms[index]
+                            if 0 <= index < len(irregular_ms)
+                            else -1.0
+                        )
+                    return self._capture.get(prop)
+
+                def read(self):
+                    ok, frame = self._capture.read()
+                    if ok:
+                        self._index += 1
+                    return ok, frame
+
+                def release(self):
+                    self._capture.release()
+
+            with mock.patch.object(
+                video_fixtures.cv2, "VideoCapture", TimedCapture
+            ):
+                variant = video_fixtures.ensure_downscaled_variant(
+                    video, (32, 24), fit="crop", printer=None
+                )
+            self.assertEqual(
+                video_fixtures.load_timestamps(variant),
+                [0.0, 0.04, 0.38, 0.4],
+            )
 
 
 if __name__ == "__main__":

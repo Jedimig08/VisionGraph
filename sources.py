@@ -289,10 +289,11 @@ class MjpegSource:
 class VideoFileSource:
     """Read frames from a local recording with per-frame video time.
 
-    ``time`` is each frame's own presentation timestamp
-    (``CAP_PROP_POS_MSEC``), so variable-frame-rate recordings keep their
-    real frame spacing regardless of how fast the host can decode.  When a
-    backend reports no usable timestamp, time falls back to
+    ``time`` is each frame's own presentation timestamp, from a
+    ``<video>.timestamps.json`` sidecar when present or
+    ``CAP_PROP_POS_MSEC`` otherwise, so variable-frame-rate recordings keep
+    their real frame spacing regardless of how fast the host can decode.
+    When no usable timestamp exists, time falls back to
     ``frames_read / fps``.  Either way calibration latching and tracker
     expiry are reproducible on the PC and the phone.
     """
@@ -306,6 +307,7 @@ class VideoFileSource:
         self._capture = None
         self._closed = False
         self._first_frame = None
+        self._timestamps = None
         self._frames_read = 0
         self._loop_offset = 0.0
         self._last_time = 0.0
@@ -329,6 +331,7 @@ class VideoFileSource:
         fps = float(capture.get(cv2.CAP_PROP_FPS))
         self.fps = fps if fps > 0 and np.isfinite(fps) else 30.0
         self.frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        self._timestamps = video_fixtures.load_timestamps(self.path)
         self._frames_read = 0
         self._loop_offset = 0.0
         self._last_time = 0.0
@@ -336,12 +339,12 @@ class VideoFileSource:
         self._first_frame = None
         self._first_frame_time = None
         if self.width <= 0 or self.height <= 0:
-            self._first_frame_time = self._capture_time(capture)
             ok, frame = capture.read()
             if not ok:
                 raise video_fixtures.VideoFixtureError(
                     f"video {self.path} contains no decodable frames"
                 )
+            self._first_frame_time = self._capture_time(capture)
             self._first_frame = frame
             self.height, self.width = frame.shape[:2]
 
@@ -357,6 +360,10 @@ class VideoFileSource:
         return msec / 1000.0
 
     def _frame_time(self, timestamp):
+        if self._timestamps:
+            timestamp = self._timestamps[
+                self._frames_read % len(self._timestamps)
+            ]
         if timestamp is None:
             candidate = self._loop_offset + self._frames_read / self.fps
         else:
@@ -376,7 +383,6 @@ class VideoFileSource:
             self._first_frame = None
             self._first_frame_time = None
         else:
-            timestamp = self._capture_time(self._capture)
             ok, frame = self._capture.read()
             if not ok:
                 if not self.loop:
@@ -385,10 +391,10 @@ class VideoFileSource:
                 # at zero, so tracker expiry sees continuous time.
                 self._loop_offset = self._last_time + 1.0 / self.fps
                 self._capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                timestamp = self._capture_time(self._capture)
                 ok, frame = self._capture.read()
                 if not ok:
                     return None
+            timestamp = self._capture_time(self._capture)
         self._frame_time(timestamp)
         self._frames_read += 1
         return frame

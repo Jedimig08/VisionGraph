@@ -818,6 +818,42 @@ class GeometricDetectionTests(unittest.TestCase):
             crop_corners.reshape(4, 2) + np.asarray([20.0, 20.0]),
         )
 
+    def test_previous_with_roi_batches_multiple_boxes_in_one_detection(self):
+        frame = np.zeros((200, 300, 3), dtype=np.uint8)
+        config = marker_tracking.RoiConfig(
+            enabled=True, previous_with_roi=True, corner_box_px=40
+        )
+        detector = marker_tracking.ArucoMarkerDetector(roi_config=config)
+        priors = {
+            0: np.asarray([[20, 20], [60, 20], [60, 60], [20, 60]], dtype=np.float64),
+            1: np.asarray([[200, 100], [240, 100], [240, 140], [200, 140]], dtype=np.float64),
+        }
+        montage_corners = [
+            np.asarray([[[5, 5], [15, 5], [15, 15], [5, 15]]], dtype=np.float32),
+            np.asarray([[[8, 6], [18, 6], [18, 16], [8, 16]]], dtype=np.float32),
+        ]
+        montage_ids = np.asarray([[0], [1]], dtype=np.int32)
+
+        with mock.patch.object(
+            detector,
+            "_detect_aruco",
+            return_value=(montage_corners, montage_ids, 0),
+        ) as detect:
+            corners, ids, _rejected = detector.detect(frame, priors=priors)
+
+        self.assertEqual(detect.call_count, 1)
+        self.assertEqual(detect.call_args.args[0].shape, (40, 80, 3))
+        self.assertEqual(set(np.asarray(ids).reshape(-1)), {0, 1})
+        by_id = {int(mid): np.asarray(c).reshape(4, 2) for c, mid in zip(corners, np.asarray(ids).reshape(-1))}
+        np.testing.assert_allclose(
+            by_id[0], montage_corners[0].reshape(4, 2) + np.asarray([20.0, 20.0])
+        )
+        np.testing.assert_allclose(
+            by_id[1],
+            montage_corners[1].reshape(4, 2)
+            + np.asarray([200.0 - 40.0, 100.0]),
+        )
+
     def test_roi_config_requires_one_detector_mode(self):
         self.assertTrue(
             marker_tracking.RoiConfig(enabled=True).geometric_detection
@@ -837,7 +873,7 @@ class DetectorTests(unittest.TestCase):
         )
         detector.cv2 = cv2
         detector.expected_ids = {0, 1}
-        detector._processing_variants = lambda _frame: [0, 1, 2]
+        detector._processing_variants = lambda _frame, scale=None: [0, 1, 2]
         marker0 = MarkerTrackerTests.marker_corners((20, 20))
         larger_marker0 = MarkerTrackerTests.marker_corners((20, 20)) * 2
         marker1 = MarkerTrackerTests.marker_corners((80, 80))
@@ -865,7 +901,7 @@ class DetectorTests(unittest.TestCase):
         )
         detector.cv2 = cv2
         detector.expected_ids = {0, 1}
-        detector._processing_variants = lambda _frame: [0, 1]
+        detector._processing_variants = lambda _frame, scale=None: [0, 1]
         compact = MarkerTrackerTests.marker_corners((20, 20))
         inflated = MarkerTrackerTests.marker_corners((20, 20)) * 4
         marker1 = MarkerTrackerTests.marker_corners((80, 80))
@@ -964,6 +1000,53 @@ class DetectorTests(unittest.TestCase):
         for frame in lighting_frames:
             _corners, ids, _rejected = detector.detect(frame)
             self.assertEqual(set(np.asarray(ids).reshape(-1)), set(positions))
+
+
+class AdaptiveDetectionTests(unittest.TestCase):
+    def test_detection_scale_grows_with_resolution(self):
+        self.assertEqual(marker_tracking.detection_scale((480, 640)), 1.0)
+        self.assertAlmostEqual(
+            marker_tracking.detection_scale((3000, 4000)), 4000.0 / 960.0
+        )
+
+    def test_aruco_params_scale_windows_with_resolution(self):
+        small = marker_tracking.configure_aruco_params(scale=1.0)
+        large = marker_tracking.configure_aruco_params(scale=4.0)
+        self.assertGreater(large.adaptiveThreshWinSizeMax, small.adaptiveThreshWinSizeMax)
+        self.assertGreater(large.adaptiveThreshWinSizeStep, small.adaptiveThreshWinSizeStep)
+        self.assertGreater(large.cornerRefinementWinSize, small.cornerRefinementWinSize)
+        self.assertEqual(large.errorCorrectionRate, 1.0)
+
+    def test_processing_variants_scale_threshold_block(self):
+        detector = marker_tracking.ArucoMarkerDetector()
+        frame = np.zeros((3000, 4000, 3), dtype=np.uint8)
+        variants = list(detector._processing_variants(frame))
+        self.assertEqual(len(variants), 4)
+        self.assertEqual(variants[0].shape, (3000, 4000))
+        self.assertEqual(detector._detector_scale, round(4000.0 / 960.0, 2))
+        self.assertGreater(detector.clahe.getTilesGridSize()[0], 8)
+
+    def test_detect_aruco_uses_full_resolution_frame_and_corners(self):
+        detector = marker_tracking.ArucoMarkerDetector()
+        approx = np.asarray([[[10, 10], [50, 10], [50, 50], [10, 50]]], dtype=np.float32)
+        frame = np.zeros((3000, 4000, 3), dtype=np.uint8)
+        seen = []
+        with mock.patch.object(
+            detector, "_processing_variants", return_value=[frame]
+        ), mock.patch.object(
+            detector,
+            "_detect",
+            side_effect=lambda image: (
+                seen.append(image.shape),
+                ([approx], np.asarray([[4]], dtype=np.int32), []),
+            )[1],
+        ):
+            corners, ids, _ = detector._detect_aruco(frame)
+        self.assertEqual(seen, [frame.shape])
+        self.assertEqual(ids.flatten().tolist(), [4])
+        np.testing.assert_allclose(
+            np.asarray(corners[0]).reshape(4, 2), approx.reshape(4, 2)
+        )
 
 
 if __name__ == "__main__":

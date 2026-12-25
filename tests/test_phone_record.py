@@ -174,6 +174,79 @@ class CaptureTests(unittest.TestCase):
                 )
 
 
+class TimestampedRemuxTests(unittest.TestCase):
+    def test_aligned_frame_seconds_maps_arrival_times(self):
+        self.assertEqual(
+            phone_record._aligned_frame_seconds(3, [10.0, 11.0, 13.0]),
+            [0.0, 1.0, 3.0],
+        )
+        self.assertEqual(
+            phone_record._aligned_frame_seconds(3, [10.0, 12.0]),
+            [0.0, 1.0, 2.0],
+        )
+        self.assertEqual(
+            phone_record._aligned_frame_seconds(2, [10.0, 11.0, 13.0]),
+            [0.0, 3.0],
+        )
+        self.assertIsNone(phone_record._aligned_frame_seconds(3, []))
+
+    def test_format_fps_and_parse_rate(self):
+        self.assertEqual(phone_record._format_fps(1.8742), "1.874")
+        self.assertEqual(phone_record._format_fps(30.0), "30")
+        self.assertAlmostEqual(phone_record._parse_rate("15/2"), 7.5)
+        self.assertIsNone(phone_record._parse_rate("0/0"))
+        self.assertIsNone(phone_record._parse_rate(None))
+
+    def test_remux_preserves_frame_arrival_timestamps_and_fps(self):
+        import av
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "capture.h264"
+            mp4 = Path(tmp) / "capture.mp4"
+            output = av.open(str(raw), "w", format="h264")
+            stream = output.add_stream("libx264", rate=30)
+            codec_ctx = getattr(stream, "cctx", stream)
+            codec_ctx.width = 64
+            codec_ctx.height = 48
+            codec_ctx.pix_fmt = "yuv420p"
+            codec_ctx.options = {"preset": "ultrafast", "tune": "zerolatency"}
+            for index in range(4):
+                frame = av.VideoFrame(64, 48, "yuv420p")
+                frame.planes[0].update(
+                    np.full((48, 64), (index * 50) % 255, dtype=np.uint8)
+                )
+                frame.planes[1].update(np.full((24, 32), 128, dtype=np.uint8))
+                frame.planes[2].update(np.full((24, 32), 128, dtype=np.uint8))
+                for packet in stream.encode(frame):
+                    output.mux(packet)
+            for packet in stream.encode():
+                output.mux(packet)
+            output.close()
+
+            arrivals = [100.0, 100.5, 102.0, 103.5]
+            phone_record._remux_h264(
+                raw, mp4, 1.0, frame_times=arrivals
+            )
+
+            source = av.open(str(mp4))
+            packets = [
+                packet
+                for packet in source.demux(source.streams.video[0])
+                if packet.buffer_size > 0
+            ]
+            pts = [
+                packet.pts * float(packet.time_base)
+                for packet in packets
+            ]
+            source.close()
+            self.assertEqual(len(pts), 4)
+            self.assertAlmostEqual(pts[0], 0.0, places=3)
+            self.assertAlmostEqual(pts[1], 0.5, places=3)
+            self.assertAlmostEqual(pts[2], 2.0, places=3)
+            self.assertAlmostEqual(pts[3], 3.5, places=3)
+
+
 class HelperTests(unittest.TestCase):
     def test_resolution_normalization_and_marker_area(self):
         self.assertEqual(
@@ -274,14 +347,21 @@ class RecordTests(unittest.TestCase):
                 Path(raw_path).write_bytes(b"raw-h264")
                 return stats
 
-            def fake_remux(raw_path, mp4_path, fps):
+            def fake_remux(raw_path, mp4_path, fps, frame_times=None):
                 seen["remux_fps"] = fps
+                seen["frame_times"] = frame_times
                 seen["raw_exists"] = Path(raw_path).exists()
                 Path(mp4_path).write_bytes(b"fake-mp4")
 
             def fake_probe(path):
                 seen["probe_path"] = Path(path)
-                return {"width": 960, "height": 720, "frames": 3, "codec": "h264"}
+                return {
+                    "width": 960,
+                    "height": 720,
+                    "frames": 3,
+                    "codec": "h264",
+                    "fps": 1.0,
+                }
 
             with (
                 mock.patch.object(
@@ -308,11 +388,12 @@ class RecordTests(unittest.TestCase):
             )
             self.assertEqual(seen["seconds"], 3.0)
             self.assertEqual(seen["remux_fps"], 1.0)
+            self.assertEqual(seen["frame_times"], [10.0, 11.0, 12.0])
             self.assertTrue(seen["raw_exists"])
             videos = list(Path(tmp).glob("*.mp4"))
             self.assertEqual(len(videos), 1)
             video = videos[0]
-            self.assertIn("camera2_960x720_15fps_", video.name)
+            self.assertIn("camera2_960x720_1fps_", video.name)
             self.assertFalse((Path(tmp) / "capture.h264").exists())
             sidecar = video.with_suffix(".json")
             self.assertTrue(sidecar.is_file())
@@ -323,8 +404,10 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(metadata["frames"], 3)
             self.assertEqual(metadata["target_frames"], 45)
             self.assertEqual(metadata["seconds"], 3.0)
+            self.assertEqual(metadata["fps"], 1.0)
             self.assertEqual(metadata["encoded_fps"], 1.0)
             self.assertEqual(metadata["delivery_fps"], 1.0)
+            self.assertEqual(metadata["frame_times"], [0.0, 1.0, 2.0])
             self.assertEqual(metadata["source"], "h264")
             self.assertEqual(metadata["bitrate"], 8_000_000)
             self.assertEqual(metadata["codec"], "h264")
@@ -332,10 +415,6 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(
                 metadata["supported_resolutions"], ["960x720", "4000x3000"]
             )
-            listing = (Path(tmp) / "camera2_resolutions.txt").read_text(
-                encoding="utf-8"
-            )
-            self.assertEqual(listing, "960x720\n4000x3000\n")
             result_lines = [
                 line
                 for line in output.getvalue().splitlines()
@@ -379,7 +458,7 @@ class RecordTests(unittest.TestCase):
                 Path(raw_path).write_bytes(b"raw")
                 return stats
 
-            def fake_remux(raw_path, mp4_path, fps):
+            def fake_remux(raw_path, mp4_path, fps, frame_times=None):
                 Path(mp4_path).write_bytes(b"mp4")
 
             with (
@@ -447,13 +526,13 @@ class PhoneOrchestrationTests(unittest.TestCase):
         metadata = {
             "frames": 30,
             "seconds": 30.0,
+            "fps": 1.0,
             "delivery_fps": 1.0,
             "encoded_fps": 1.0,
         }
         return {
             "video_path": "/tmp/phone-work/camera2_4000x3000_30fps_now.mp4",
             "sidecar_path": "/tmp/phone-work/camera2_4000x3000_30fps_now.json",
-            "resolutions_path": "/tmp/phone-work/camera2_resolutions.txt",
             "work_dir": "/tmp/phone-work",
             "exit_code": 0,
             "metadata": metadata,
@@ -509,18 +588,16 @@ class PhoneOrchestrationTests(unittest.TestCase):
             self.assertIn("--marker-area 600x400", remote)
             self.assertNotIn("--hub-url", remote)
             self.assertEqual(ssh_kwargs["stderr"], record_video.phone_record.subprocess.STDOUT)
-            self.assertEqual(len(runner_calls), 4)
+            self.assertEqual(len(runner_calls), 3)
             scp_commands = [call[0] for call in runner_calls if call[0][0] == "scp"]
-            self.assertEqual(len(scp_commands), 3)
+            self.assertEqual(len(scp_commands), 2)
             for command in scp_commands:
                 self.assertEqual(command[:3], ["scp", "-P", "8022"])
                 self.assertTrue(command[3].startswith("visiongraph-phone:/tmp/phone-work/"))
             local_video = Path(tmp) / "camera2_4000x3000_30fps_now.mp4"
             local_sidecar = local_video.with_suffix(".json")
-            local_list = Path(tmp) / "camera2_resolutions.txt"
             self.assertTrue(local_video.is_file())
             self.assertTrue(local_sidecar.is_file())
-            self.assertTrue(local_list.is_file())
             cleanup = runner_calls[-1][0]
             self.assertEqual(
                 cleanup,

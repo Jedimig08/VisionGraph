@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -269,6 +270,39 @@ class VisionPipelineTests(unittest.TestCase):
         self.assertEqual(debug["mode"], "full")
         self.assertEqual(len(debug["candidates"]), 1)
         self.assertTrue(debug["candidates"][0]["area_ok"])
+
+
+    def test_geometric_bootstrap_uses_aruco_corners_when_refinement_fails(self):
+        pipe = pipeline.VisionPipeline(
+            600, 400, roi_detection=True, geometric_detection=True
+        )
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        corners = np.asarray(
+            [[[100, 100], [130, 100], [130, 130], [100, 130]]], dtype=np.float32
+        )
+        ids = np.asarray([[0]], dtype=np.int32)
+        failure = SimpleNamespace(success=False, corners=None, reason="no sharp edge transitions found")
+        with (
+            mock.patch.object(
+                pipe.detector, "_detect_aruco", return_value=([corners], ids, 0)
+            ),
+            mock.patch.object(
+                pipeline.marker_tracking, "find_marker_squares", return_value=[]
+            ),
+            mock.patch.object(
+                pipeline.marker_tracking,
+                "select_geometric_candidates",
+                return_value=({}, 0.0, []),
+            ),
+            mock.patch.object(
+                pipeline.marker_tracking.subpixel_refiner,
+                "locate_square_in_box",
+                return_value=failure,
+            ),
+        ):
+            pipe.bootstrap_step(frame, now=1.0)
+        self.assertIn(0, pipe.roi_debug["confirmations"])
+        self.assertTrue(pipe.roi_debug["confirmations"][0]["confirmed"])
 
 
 if __name__ == "__main__":

@@ -224,28 +224,38 @@ class VisionPipeline:
                 "corners": self.carriage_seed.copy(),
                 "reason": "ArUco carriage seed",
             }
+        scale = marker_tracking.detection_scale(frame.shape)
+        refiner_cfg = marker_tracking.subpixel_refiner.adaptive_config(
+            frame.shape,
+            search_radius_px=self.detector.roi_config.search_radius_px,
+            max_corner_shift_px=self.detector.roi_config.max_corner_shift_px,
+        )
         for marker_id, candidate in assigned.items():
             marker_id = int(marker_id)
             approx = candidate["corners"]
             box = marker_tracking._box_for_points(
                 approx,
-                self.detector.roi_config.carriage_box_px
-                if marker_id == 4
-                else self.detector.roi_config.corner_box_px,
+                (
+                    self.detector.roi_config.carriage_box_px
+                    if marker_id == 4
+                    else self.detector.roi_config.corner_box_px
+                )
+                * scale,
                 frame.shape,
             )
             boxes[marker_id] = box
             located = marker_tracking.subpixel_refiner.locate_square_in_box(
-                frame, box, approx_corners=approx
+                frame, box, approx_corners=approx, config=refiner_cfg
             )
+            refined = bool(located.success and located.corners is not None)
             corners = (
                 np.asarray(located.corners, dtype=np.float64).reshape(-1, 2)
-                if located.success and located.corners is not None
+                if refined
                 else np.asarray(approx, dtype=np.float64).reshape(-1, 2)
             )
-            success = bool(located.success and located.corners is not None)
-            reason = "" if success else getattr(located, "reason", "")
             source = candidate.get("source")
+            success = refined or source == "aruco"
+            reason = "" if refined else getattr(located, "reason", "")
             if success and self.geometric_detection and marker_id == 4:
                 self.roi_debug["confirmations"][marker_id] = {
                     "confirmed": True,
@@ -312,8 +322,12 @@ class VisionPipeline:
         self.seq += 1
         seed_ready = not self.geometric_detection or self.carriage_seed is not None
         if result.calibrated and seed_ready:
-            self.bootstrap_priors = self._build_priors(result)
-            self.bootstrap_ready = True
+            priors = self._build_priors(result)
+            if set(marker_tracking.CALIBRATION_CORNER_IDS).issubset(priors):
+                self.bootstrap_priors = priors
+                self.bootstrap_ready = True
+            else:
+                self.roi_debug["status"] += "; waiting for all corner priors"
         elif result.calibrated and not seed_ready:
             self.roi_debug["status"] += "; corners ready, waiting for carriage seed"
         return Step(result=result, estimate=estimate, seq=self.seq, now=now)

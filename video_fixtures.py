@@ -7,6 +7,7 @@ the benchmark can replay the same recording at every supported resolution.
 
 from __future__ import annotations
 
+import fractions
 import json
 import math
 import os
@@ -18,10 +19,13 @@ import numpy as np
 import state_store
 
 DEFAULT_VIDEO_DIR = Path(__file__).resolve().parent / "videos"
+DOWNSCALED_DIR_NAME = ".downscaled"
+VARIANT_CODEC = "libx264"
+VARIANT_CRF = "0"
 VIDEO_EXTENSIONS = (".avi", ".mp4", ".mov", ".mkv", ".m4v")
 MIN_WIDTH = 640
 MIN_HEIGHT = 480
-FIT_MODES = ("crop", "stretch")
+FIT_MODES = ("crop", "stretch", "pad")
 
 
 class VideoFixtureError(RuntimeError):
@@ -64,6 +68,39 @@ def find_videos(path=None):
 
 def sidecar_path(video):
     return Path(video).with_suffix(".json")
+
+
+def timestamps_path(video):
+    return Path(video).with_suffix(".timestamps.json")
+
+
+def save_timestamps(video, times):
+    path = timestamps_path(video)
+    payload = json.dumps([round(float(t), 6) for t in times]).encode("utf-8")
+    state_store.atomic_write_bytes(path, payload)
+    return path
+
+
+def load_timestamps(video):
+    path = timestamps_path(video)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, list) or not data:
+        return None
+    result = []
+    for value in data:
+        try:
+            timestamp = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(timestamp) or timestamp < 0:
+            return None
+        result.append(timestamp)
+    return result
 
 
 def load_metadata(video):
@@ -117,18 +154,6 @@ def metadata_marker_area(metadata):
             "sidecar marker_area must have positive finite millimetre dimensions"
         )
     return width, height
-
-
-def write_resolution_list(directory, camera_id, resolutions):
-    """Write a human-readable ``camera<id>_resolutions.txt`` list."""
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"camera{camera_id}_resolutions.txt"
-    lines = [format_resolution(resolution) for resolution in resolutions]
-    state_store.atomic_write_bytes(
-        path, ("\n".join(lines) + "\n").encode("utf-8")
-    )
-    return path
 
 
 def parse_resolution(value):
@@ -242,6 +267,27 @@ def resize_frame(frame, target_size, fit="crop"):
         return cv2.resize(
             frame, (target_width, target_height), interpolation=cv2.INTER_AREA
         )
+    if fit == "pad":
+        scale = min(
+            target_width / float(source_width),
+            target_height / float(source_height),
+        )
+        scaled_width = max(1, int(round(source_width * scale)))
+        scaled_height = max(1, int(round(source_height * scale)))
+        resized = cv2.resize(
+            frame, (scaled_width, scaled_height), interpolation=cv2.INTER_AREA
+        )
+        channels = 1 if frame.ndim == 2 else frame.shape[2]
+        shape = (
+            (target_height, target_width)
+            if channels == 1
+            else (target_height, target_width, channels)
+        )
+        padded = np.zeros(shape, dtype=frame.dtype)
+        x = (target_width - scaled_width) // 2
+        y = (target_height - scaled_height) // 2
+        padded[y : y + scaled_height, x : x + scaled_width] = resized
+        return padded
     x, y, crop_width, crop_height = _crop_box(
         (source_width, source_height), (target_width, target_height)
     )
@@ -249,3 +295,97 @@ def resize_frame(frame, target_size, fit="crop"):
     return cv2.resize(
         cropped, (target_width, target_height), interpolation=cv2.INTER_AREA
     )
+
+
+def variant_path(video, target_size, fit="crop"):
+    if fit not in FIT_MODES:
+        raise ValueError(f"fit must be one of {', '.join(FIT_MODES)}")
+    width, height = parse_resolution(target_size)
+    stem = f"{Path(video).stem}_{width}x{height}_{fit}"
+    return Path(video).parent / DOWNSCALED_DIR_NAME / f"{stem}.mp4"
+
+
+def ensure_downscaled_variant(video, target_size, fit="crop", printer=print):
+    """Return a cached downscaled video at ``target_size``, creating it once.
+
+    Native-resolution targets replay the original clip.  Variants carry a
+    ``.timestamps.json`` sidecar with each frame's real presentation time so
+    variable-frame-rate spacing survives the constant-rate re-encode.
+    """
+    source_path = Path(video)
+    target = parse_resolution(target_size)
+    if fit not in FIT_MODES:
+        raise ValueError(f"fit must be one of {', '.join(FIT_MODES)}")
+    probe = probe_video(source_path)
+    if target == probe["resolution"]:
+        return source_path
+    variant = variant_path(source_path, target, fit=fit)
+    if (
+        variant.is_file()
+        and load_timestamps(variant)
+        and variant.stat().st_mtime_ns >= source_path.stat().st_mtime_ns
+    ):
+        return variant
+
+    variant.parent.mkdir(parents=True, exist_ok=True)
+    if printer is not None:
+        printer(
+            f"Creating downscaled variant {variant} "
+            f"({format_resolution(target)}, {fit})..."
+        )
+    try:
+        import av
+    except ImportError as exc:
+        raise VideoFixtureError(
+            "creating downscaled variants requires the 'av' package; "
+            "install it with 'python -m pip install av'"
+        ) from exc
+    fps = float(probe["fps"])
+    capture = cv2.VideoCapture(str(source_path))
+    output = None
+    times = []
+    try:
+        if not capture.isOpened():
+            raise VideoFixtureError(f"cannot open video {source_path}")
+        output = av.open(str(variant), "w", format="mp4")
+        stream = output.add_stream(
+            VARIANT_CODEC, rate=fractions.Fraction(str(round(fps, 6)))
+        )
+        codec_ctx = getattr(stream, "cctx", stream)
+        codec_ctx.width = int(target[0])
+        codec_ctx.height = int(target[1])
+        codec_ctx.pix_fmt = "yuv444p"
+        codec_ctx.options = {"crf": VARIANT_CRF, "preset": "veryfast"}
+        while True:
+            ok, frame = capture.read()
+            if not ok:
+                break
+            try:
+                msec = float(capture.get(cv2.CAP_PROP_POS_MSEC))
+            except (TypeError, ValueError):
+                msec = -1.0
+            resized = resize_frame(frame, target, fit=fit)
+            rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+            for packet in stream.encode(
+                av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            ):
+                output.mux(packet)
+            timestamp = msec / 1000.0 if msec >= 0 and math.isfinite(msec) else None
+            if timestamp is None:
+                timestamp = len(times) / fps
+            times.append(max(timestamp, times[-1] if times else 0.0))
+        for packet in stream.encode():
+            output.mux(packet)
+    finally:
+        if output is not None:
+            output.close()
+        capture.release()
+
+    if not times:
+        try:
+            variant.unlink()
+        except OSError:
+            pass
+        raise VideoFixtureError(f"video {source_path} contains no decodable frames")
+    save_timestamps(variant, times)
+    return variant

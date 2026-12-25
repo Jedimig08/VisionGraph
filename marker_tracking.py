@@ -18,6 +18,18 @@ OBSERVATION_WINDOW = 5
 MINIMUM_OBSERVATIONS = 3
 MEMORY_SECONDS = 2.0
 RELIABILITY_WINDOW = 100
+BASE_DETECTION_EDGE = 960
+
+
+def _odd(value):
+    result = int(round(float(value)))
+    return result if result % 2 else result + 1
+
+
+def detection_scale(frame_shape):
+    """Scale factor for pixel-based detection settings at this resolution."""
+    height, width = int(frame_shape[0]), int(frame_shape[1])
+    return max(1.0, max(height, width) / float(BASE_DETECTION_EDGE))
 
 
 @dataclass(frozen=True)
@@ -168,25 +180,32 @@ def normalize_calibration(payload):
     }
 
 
-def configure_aruco_params(cv2_module=cv2):
-    """Create detector parameters supported by both OpenCV ArUco APIs."""
+def configure_aruco_params(cv2_module=cv2, scale=1.0):
+    """Create detector parameters scaled to the frame resolution."""
     aruco = cv2_module.aruco
     params = (
         aruco.DetectorParameters()
         if hasattr(aruco, "DetectorParameters")
         else aruco.DetectorParameters_create()
     )
+    scale = max(1.0, float(scale))
     settings = {
-        "adaptiveThreshWinSizeMin": 3,
-        "adaptiveThreshWinSizeMax": 41,
-        "adaptiveThreshWinSizeStep": 10,
+        "adaptiveThreshWinSizeMin": _odd(max(3, 3 * scale)),
+        "adaptiveThreshWinSizeMax": (
+            41 if scale <= 1.0 else _odd(164 * scale)
+        ),
+        "adaptiveThreshWinSizeStep": (
+            10 if scale <= 1.0 else max(10, int(round(20 * scale)))
+        ),
         "adaptiveThreshConstant": 5,
         "minMarkerPerimeterRate": 0.02,
         "maxMarkerPerimeterRate": 4.0,
         "polygonalApproxAccuracyRate": 0.03,
-        "errorCorrectionRate": 0.5,
+        "errorCorrectionRate": 1.0,
         "cornerRefinementMethod": aruco.CORNER_REFINE_SUBPIX,
-        "cornerRefinementWinSize": 5,
+        "cornerRefinementWinSize": (
+            5 if scale <= 1.0 else _odd(5 * scale)
+        ),
         "cornerRefinementMaxIterations": 30,
         "cornerRefinementMinAccuracy": 0.1,
     }
@@ -244,9 +263,14 @@ def _box_for_points(points, box_px, frame_shape):
 
 def find_marker_squares(frame, min_area=400.0, max_area=None, confirm=True):
     """Find dark quadrilateral marker candidates in a full frame."""
+    scale = detection_scale(frame.shape)
+    min_area = float(min_area) * scale * scale
+    if max_area is not None:
+        max_area = float(max_area) * scale * scale
+    kernel = max(3, _odd(5 * scale))
     gray = frame if len(np.asarray(frame).shape) == 2 else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     gray = np.asarray(gray, dtype=np.uint8)
-    blur = cv2.GaussianBlur(gray, (5, 5), 0)
+    blur = cv2.GaussianBlur(gray, (kernel, kernel), 0)
     _, binary = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
     contours, _ = cv2.findContours(binary, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
     candidates = []
@@ -512,13 +536,32 @@ class ArucoMarkerDetector:
         self.dictionary = cv2_module.aruco.getPredefinedDictionary(
             cv2_module.aruco.DICT_4X4_50
         )
-        self.parameters = configure_aruco_params(cv2_module)
+        self._detector_scale = None
+        self.clahe = None
+        self._clahe_tiles = None
+        self._adapt_to(frame_shape=(BASE_DETECTION_EDGE, BASE_DETECTION_EDGE))
+
+    def _adapt_to(self, frame_shape, scale=None):
+        if not hasattr(self, "dictionary"):
+            return
+        scale = round(
+            detection_scale(frame_shape) if scale is None else float(scale), 2
+        )
+        if getattr(self, "_detector_scale", None) == scale:
+            return
+        self._detector_scale = scale
+        self.parameters = configure_aruco_params(self.cv2, scale=scale)
         self.detector = (
-            cv2_module.aruco.ArucoDetector(self.dictionary, self.parameters)
-            if hasattr(cv2_module.aruco, "ArucoDetector")
+            self.cv2.aruco.ArucoDetector(self.dictionary, self.parameters)
+            if hasattr(self.cv2.aruco, "ArucoDetector")
             else None
         )
-        self.clahe = cv2_module.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        tiles = max(8, int(round(8 * scale)))
+        if self._clahe_tiles != tiles:
+            self._clahe_tiles = tiles
+            self.clahe = self.cv2.createCLAHE(
+                clipLimit=2.0, tileGridSize=(tiles, tiles)
+            )
 
     def _detect(self, image):
         if self.detector is not None:
@@ -529,17 +572,20 @@ class ArucoMarkerDetector:
             parameters=self.parameters,
         )
 
-    def _processing_variants(self, frame):
+    def _processing_variants(self, frame, scale=None):
+        scale = detection_scale(frame.shape) if scale is None else float(scale)
+        self._adapt_to(frame.shape, scale=scale)
         gray = self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2GRAY)
         yield gray
         yield self.clahe.apply(gray)
+        block = max(15, _odd(31 * scale))
         for method in (self.cv2.ADAPTIVE_THRESH_MEAN_C, self.cv2.ADAPTIVE_THRESH_GAUSSIAN_C):
             yield self.cv2.adaptiveThreshold(
                 gray,
                 255,
                 method,
                 self.cv2.THRESH_BINARY,
-                31,
+                block,
                 5,
             )
 
@@ -578,6 +624,7 @@ class ArucoMarkerDetector:
 
     def _detect_with_priors(self, frame, priors, roi_config=None):
         roi_config = self.roi_config if roi_config is None else roi_config
+        scale = detection_scale(frame.shape)
         gray = frame if len(np.asarray(frame).shape) == 2 else self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2GRAY)
         detections = {}
         missing = []
@@ -592,11 +639,10 @@ class ArucoMarkerDetector:
             "reference_area": None,
             "candidates": [],
         }
-        refiner_cfg = subpixel_refiner.scaled_config(
+        refiner_cfg = subpixel_refiner.adaptive_config(
+            frame.shape,
             search_radius_px=roi_config.search_radius_px,
             max_corner_shift_px=roi_config.max_corner_shift_px,
-            base_resolution=960,
-            target_resolution=max(frame.shape[:2]),
         )
         for marker_id, prior in priors.items():
             marker_id = int(marker_id)
@@ -606,7 +652,7 @@ class ArucoMarkerDetector:
                 roi_config.carriage_box_px
                 if marker_id == 4
                 else roi_config.corner_box_px
-            )
+            ) * scale
             box = _box_for_points(prior, box_px, frame.shape)
             debug["boxes"][marker_id] = box
             result = subpixel_refiner.locate_square_in_box(
@@ -731,6 +777,8 @@ class ArucoMarkerDetector:
             "size_ok": {},
             "candidates": [],
         }
+        scale = detection_scale(frame.shape)
+        slots = []
         for marker_id, prior in priors.items():
             marker_id = int(marker_id)
             prior = np.asarray(prior, dtype=np.float64).reshape(-1, 2)
@@ -739,37 +787,45 @@ class ArucoMarkerDetector:
                 roi_config.carriage_box_px
                 if marker_id == 4
                 else roi_config.corner_box_px
-            )
+            ) * scale
             box = _box_for_points(prior, box_px, frame.shape)
             debug["boxes"][marker_id] = box
             x, y, width, height = box
             crop = frame_array[y:y + height, x:x + width]
-            refinement = {"success": False, "reason": "marker id not found", "corners": prior.copy()}
-            if crop.size == 0:
-                refinement["reason"] = "invalid ROI crop"
-                debug["refinements"][marker_id] = refinement
-                missing.append(marker_id)
-                continue
-            crop_for_detection = crop
-            if crop.ndim == 2:
-                crop_for_detection = self.cv2.cvtColor(crop, self.cv2.COLOR_GRAY2BGR)
-            crop_corners, crop_ids, _rejected = self._detect_aruco(crop_for_detection)
-            if crop_ids is not None:
-                for candidate_corners, candidate_id in zip(
-                    crop_corners, np.asarray(crop_ids).reshape(-1)
+            slots.append((marker_id, prior, x, y, crop))
+        valid = [slot for slot in slots if slot[4].size > 0]
+        if valid:
+            slot_width = max(slot[4].shape[1] for slot in valid)
+            slot_height = max(slot[4].shape[0] for slot in valid)
+            channels = 1 if frame_array.ndim == 2 else frame_array.shape[2]
+            shape = (
+                (slot_height, slot_width * len(valid))
+                if channels == 1
+                else (slot_height, slot_width * len(valid), channels)
+            )
+            montage = np.zeros(shape, dtype=frame_array.dtype)
+            for index, (_mid, _prior, _x, _y, crop) in enumerate(valid):
+                montage[: crop.shape[0], index * slot_width : index * slot_width + crop.shape[1]] = crop
+            if frame_array.ndim == 2:
+                montage = self.cv2.cvtColor(montage, self.cv2.COLOR_GRAY2BGR)
+            montage_corners, montage_ids, _rejected = self._detect_aruco(
+                montage, scale=scale
+            )
+            by_id = {}
+            if montage_ids is not None:
+                for corners, marker_id in zip(
+                    montage_corners, np.asarray(montage_ids).reshape(-1)
                 ):
-                    if int(candidate_id) != marker_id:
-                        continue
-                    corners = (
-                        np.asarray(candidate_corners, dtype=np.float64).reshape(4, 2)
-                        + np.asarray([x, y], dtype=np.float64)
+                    by_id.setdefault(int(marker_id), []).append(
+                        np.asarray(corners, dtype=np.float64).reshape(4, 2)
                     )
+            for index, (marker_id, prior, x, y, _crop) in enumerate(valid):
+                refinement = {"success": False, "reason": "marker id not found", "corners": prior.copy()}
+                offset = np.asarray([x - index * slot_width, y], dtype=np.float64)
+                for candidate in by_id.get(marker_id, ()):
+                    corners = candidate + offset
                     area = abs(float(self.cv2.contourArea(corners.astype(np.float32))))
-                    refinement = {
-                        "success": True,
-                        "reason": "",
-                        "corners": corners.copy(),
-                    }
+                    refinement = {"success": True, "reason": "", "corners": corners.copy()}
                     detections[marker_id] = corners.reshape(1, 4, 2).astype(np.float32)
                     debug["candidates"].append(
                         {
@@ -786,18 +842,27 @@ class ArucoMarkerDetector:
                         }
                     )
                     break
-            debug["refinements"][marker_id] = refinement
-            if not refinement["success"]:
+                debug["refinements"][marker_id] = refinement
+                if not refinement["success"]:
+                    missing.append(marker_id)
+        for marker_id, prior, _x, _y, crop in slots:
+            if crop.size == 0:
+                debug["refinements"][marker_id] = {
+                    "success": False,
+                    "reason": "invalid ROI crop",
+                    "corners": prior.copy(),
+                }
                 missing.append(marker_id)
         debug["status"] = f"previous ROI: {len(detections)}/{len(priors)} found"
         self.last_roi_debug = debug
         return detections, missing
 
-    def _detect_aruco(self, frame):
+    def _detect_aruco(self, frame, scale=None):
+        self._adapt_to(frame.shape, scale=scale)
         candidates = {}
         rejected = []
         seen_rejected = []
-        for image in self._processing_variants(frame):
+        for image in self._processing_variants(frame, scale=scale):
             corners, ids, rejected_candidates = self._detect(image)
             for corner in rejected_candidates:
                 if not any(

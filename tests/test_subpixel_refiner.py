@@ -291,6 +291,21 @@ class LocateSquareTests(unittest.TestCase):
         self.assertAlmostEqual(config.search_radius_px, 6.0)
         self.assertAlmostEqual(config.max_corner_shift_px, 7.5)
 
+    def test_adaptive_config_scales_all_pixel_settings(self):
+        base = subpixel_refiner.adaptive_config((480, 640))
+        large = subpixel_refiner.adaptive_config((3000, 4000))
+        scale = 4000.0 / 960.0
+
+        self.assertAlmostEqual(base.search_radius_px, 2.5)
+        self.assertAlmostEqual(large.search_radius_px, 2.5 * scale)
+        self.assertAlmostEqual(large.scan_step_px, 0.25 * scale)
+        self.assertAlmostEqual(large.min_gradient, 15.0 / scale)
+        self.assertAlmostEqual(large.max_fit_error_px, 1.5 * scale)
+        self.assertAlmostEqual(large.max_corner_shift_px, 3.0 * scale)
+        self.assertAlmostEqual(large.min_edge_length_px, 8.0 * scale)
+        self.assertEqual(large.samples_per_edge, round(24 * scale))
+        self.assertEqual(large.min_inliers_per_edge, round(6 * scale))
+
 
 class ConfirmBlackWhiteMarkerTests(unittest.TestCase):
     @staticmethod

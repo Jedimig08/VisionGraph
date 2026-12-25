@@ -56,13 +56,16 @@ def build_parser():
         "--seconds",
         type=float,
         default=DEFAULT_SECONDS,
-        help=f"clip length in video seconds (default {DEFAULT_SECONDS:g})",
+        help=f"wall-clock recording seconds (default {DEFAULT_SECONDS:g})",
     )
     parser.add_argument(
         "--fps",
         type=float,
         default=DEFAULT_FPS,
-        help=f"recording frame rate (default {DEFAULT_FPS:g})",
+        help=(
+            f"requested camera frame rate (default {DEFAULT_FPS:g}); the actual "
+            "delivered framerate is saved in the sidecar"
+        ),
     )
     parser.add_argument(
         "--source",
@@ -393,15 +396,11 @@ def record(args):
         ).isoformat(),
     }
     sidecar = video_fixtures.save_metadata(video_path, metadata)
-    list_path = video_fixtures.write_resolution_list(
-        video_path.parent, camera["id"], supported
-    )
     print(
         f"Saved {frames_written} frames ({frames_written / fps:.2f}s video, "
         f"{delivery_fps:.2f} fps delivered) to {video_path}"
     )
     print(f"Metadata: {sidecar}")
-    print(f"Resolution list: {list_path}")
 
     if interrupted:
         return 130

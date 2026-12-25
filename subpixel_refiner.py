@@ -429,6 +429,32 @@ def scaled_config(
     return SubpixelRefinerConfig(**values)
 
 
+def adaptive_config(
+    frame_shape,
+    search_radius_px=2.5,
+    max_corner_shift_px=3.0,
+    base_resolution=960,
+    **overrides,
+):
+    """Scale every pixel-based refinement setting to the frame resolution."""
+    scale = max(
+        1.0,
+        max(int(frame_shape[0]), int(frame_shape[1])) / float(base_resolution),
+    )
+    values = {
+        "samples_per_edge": max(24, int(round(24 * scale))),
+        "search_radius_px": float(search_radius_px) * scale,
+        "scan_step_px": 0.25 * scale,
+        "min_gradient": 15.0 / scale,
+        "min_inliers_per_edge": max(6, int(round(6 * scale))),
+        "max_fit_error_px": 1.5 * scale,
+        "max_corner_shift_px": float(max_corner_shift_px) * scale,
+        "min_edge_length_px": 8.0 * scale,
+    }
+    values.update(overrides)
+    return SubpixelRefinerConfig(**values)
+
+
 def refine_marker_corners(frame, corners, config=None):
     """Refine four marker corners from subpixel edge lines.
 

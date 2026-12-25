@@ -1,6 +1,6 @@
 # Future plan: pre-downscaled variant files for the detection test
 
-Status: planned, not implemented. Written 2026-12-24.
+Status: implemented 2026-12-24 (written earlier the same day).
 
 ## Problem
 
@@ -73,5 +73,6 @@ should see byte-identical frames.
   an explicit command the user runs beforehand?
 - Should the benchmark's file-replay cases use variants too, or stay on
   runtime resizing so it keeps measuring resize cost?
-- Codec/quality for variants (`mp4v` via OpenCV is the simple option;
-  quality settings affect the re-encoding trade-off above).
+- Codec/quality for variants: implemented as lossless H.264 (`libx264`, CRF 0,
+  `yuv444p`) via PyAV. `mp4v` via OpenCV was tried first but its artefacts
+  dropped marginal corner markers and broke calibration.

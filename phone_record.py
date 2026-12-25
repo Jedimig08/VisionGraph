@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fractions
 import json
 import math
 import os
@@ -40,6 +41,7 @@ CONNECT_TIMEOUT_SECONDS = 10.0
 IDLE_TIMEOUT_SECONDS = 20.0
 REMUX_TIMEOUT_SECONDS = 300.0
 PROGRESS_INTERVAL_SECONDS = 5.0
+TIMESTAMP_TIME_BASE = 1_000_000
 _START_CODE = re.compile(b"\x00\x00\x01")
 
 
@@ -353,7 +355,87 @@ def _capture_raw(
     return stats
 
 
-def _remux_h264(raw_path, mp4_path, fps):
+def _format_fps(value):
+    text = f"{float(value):.3f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _parse_rate(value):
+    try:
+        numerator, denominator = str(value or "").split("/")
+        rate = float(numerator) / float(denominator)
+    except (ValueError, ZeroDivisionError):
+        return None
+    return rate if math.isfinite(rate) and rate > 0 else None
+
+
+def _aligned_frame_seconds(count, frame_times):
+    if not frame_times or count <= 0:
+        return None
+    times = [max(0.0, float(t) - float(frame_times[0])) for t in frame_times]
+    if len(times) == 1:
+        return [0.0] * count
+    if len(times) == count:
+        return times
+    span = times[-1]
+    if span <= 0:
+        return [0.0] * count
+    if len(times) < count:
+        return [span * index / (count - 1) for index in range(count)]
+    last = len(times) - 1
+    return [
+        times[int(round(index * last / (count - 1)))] for index in range(count)
+    ]
+
+
+def _remux_h264_timed(raw_path, mp4_path, frame_times):
+    try:
+        import av
+    except ImportError as exc:
+        raise PhoneRecordError(
+            "timestamped H.264 remux requires the 'av' package; install it "
+            "with 'python -m pip install av'"
+        ) from exc
+    source = None
+    destination = None
+    try:
+        source = av.open(str(raw_path), format="h264")
+        destination = av.open(
+            str(mp4_path), "w", format="mp4", options={"movflags": "+faststart"}
+        )
+        in_stream = source.streams.video[0]
+        out_stream = destination.add_stream_from_template(in_stream)
+        out_stream.time_base = fractions.Fraction(1, TIMESTAMP_TIME_BASE)
+        packets = [
+            packet
+            for packet in source.demux(in_stream)
+            if packet.buffer_size > 0
+        ]
+        stamps = _aligned_frame_seconds(len(packets), frame_times)
+        if not stamps:
+            raise PhoneRecordError("recorded clip contains no H.264 frames")
+        for packet, seconds in zip(packets, stamps):
+            ticks = int(round(seconds * TIMESTAMP_TIME_BASE))
+            packet.time_base = out_stream.time_base
+            packet.pts = ticks
+            packet.dts = ticks
+            destination.mux(packet)
+    except PhoneRecordError:
+        raise
+    except Exception as exc:
+        raise PhoneRecordError(
+            f"could not remux the H.264 stream with arrival timestamps: {exc}"
+        ) from exc
+    finally:
+        if destination is not None:
+            destination.close()
+        if source is not None:
+            source.close()
+
+
+def _remux_h264(raw_path, mp4_path, fps, frame_times=None):
+    if frame_times:
+        return _remux_h264_timed(raw_path, mp4_path, frame_times)
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise PhoneRecordError(
@@ -415,7 +497,8 @@ def _probe_video(path):
         "-select_streams",
         "v:0",
         "-show_entries",
-        "stream=codec_name,width,height,nb_read_frames,nb_frames",
+        "stream=codec_name,width,height,nb_read_frames,nb_frames,"
+        "avg_frame_rate,r_frame_rate",
         "-of",
         "json",
         str(path),
@@ -455,11 +538,17 @@ def _probe_video(path):
         raise PhoneRecordError("ffprobe returned invalid video metadata") from exc
     if width <= 0 or height <= 0 or frames <= 0:
         raise PhoneRecordError("recorded clip contains no decodable video frames")
+    fps = (
+        _parse_rate(stream.get("avg_frame_rate"))
+        or _parse_rate(stream.get("r_frame_rate"))
+        or 0.0
+    )
     return {
         "width": width,
         "height": height,
         "frames": frames,
         "codec": str(stream.get("codec_name") or "h264"),
+        "fps": fps,
     }
 
 
@@ -484,17 +573,6 @@ def _write_json_atomic(path, payload):
         json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8"
     )
     os.replace(temporary, path)
-
-
-def _write_resolution_list(directory, camera_id, supported):
-    path = Path(directory) / f"camera{camera_id}_resolutions.txt"
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(
-        "\n".join(format_resolution(resolution) for resolution in supported) + "\n",
-        encoding="utf-8",
-    )
-    os.replace(temporary, path)
-    return path
 
 
 def _camera_summary(camera):
@@ -549,7 +627,9 @@ def record(args):
         stats.elapsed,
         fps,
     )
-    _remux_h264(raw_path, provisional_mp4, playback_fps)
+    _remux_h264(
+        raw_path, provisional_mp4, playback_fps, frame_times=stats.frame_times
+    )
     probe = _probe_video(provisional_mp4)
     actual = (probe["width"], probe["height"])
     actual_text = format_resolution(actual)
@@ -559,8 +639,16 @@ def record(args):
             f"{requested_text}; recording {actual_text}",
             flush=True,
         )
+    frames = int(probe["frames"])
+    delivered_fps = float(probe.get("fps") or 0.0)
+    actual_fps = delivered_fps if delivered_fps > 0 else playback_fps
+    delivery_fps = frames / max(stats.elapsed, 1e-9)
+    video_seconds = frames / actual_fps
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    stem = f"camera{camera['id']}_{actual_text}_{fps}fps_{stamp}"
+    stem = (
+        f"camera{camera['id']}_{actual_text}_"
+        f"{_format_fps(actual_fps)}fps_{stamp}"
+    )
     video_path = work_dir / f"{stem}.mp4"
     os.replace(provisional_mp4, video_path)
     try:
@@ -568,9 +656,6 @@ def record(args):
     except OSError:
         pass
 
-    frames = int(probe["frames"])
-    delivery_fps = frames / max(stats.elapsed, 1e-9)
-    video_seconds = frames / playback_fps
     metadata = {
         "camera_id": str(camera.get("id")),
         "camera": _camera_summary(camera),
@@ -581,13 +666,18 @@ def record(args):
             "height": float(marker_height),
         },
         "requested_fps": float(fps),
+        "fps": round(actual_fps, 3),
         "delivery_fps": round(delivery_fps, 3),
-        "encoded_fps": round(playback_fps, 3),
+        "encoded_fps": round(actual_fps, 3),
         "target_fps": float(fps),
         "frames": frames,
         "target_frames": target_frames,
         "seconds": round(video_seconds, 3),
         "target_seconds": float(seconds),
+        "frame_times": [
+            round(float(t) - float(stats.frame_times[0]), 3)
+            for t in stats.frame_times
+        ],
         "supported_resolutions": [
             format_resolution(resolution) for resolution in supported
         ],
@@ -602,20 +692,17 @@ def record(args):
     }
     sidecar = video_path.with_suffix(".json")
     _write_json_atomic(sidecar, metadata)
-    list_path = _write_resolution_list(work_dir, camera["id"], supported)
     print(
         f"Saved {frames} frames ({video_seconds:.2f}s realtime video, "
-        f"{delivery_fps:.2f} fps delivered, {playback_fps:.2f} fps playback) "
+        f"{actual_fps:.3f} fps, {delivery_fps:.2f} fps delivered) "
         f"to {video_path}",
         flush=True,
     )
     print(f"Metadata: {sidecar}", flush=True)
-    print(f"Resolution list: {list_path}", flush=True)
     exit_code = 130 if stats.interrupted else 0
     result = {
         "video_path": str(video_path.resolve()),
         "sidecar_path": str(sidecar.resolve()),
-        "resolutions_path": str(list_path.resolve()),
         "work_dir": str(work_dir.resolve()),
         "exit_code": exit_code,
         "metadata": metadata,
@@ -797,7 +884,7 @@ def record_on_phone(
         raise PhoneRecordError(
             f"phone recording failed on {host} (ssh exit code {returncode})"
         )
-    for key in ("video_path", "sidecar_path", "resolutions_path", "work_dir"):
+    for key in ("video_path", "sidecar_path", "work_dir"):
         if not isinstance(result.get(key), str) or not result[key]:
             raise PhoneRecordError(f"phone recorder result is missing {key}")
 
@@ -808,12 +895,10 @@ def record_on_phone(
         raise PhoneRecordError(f"cannot create video folder {folder}: {exc}") from exc
     local_video = _unique_local_video(folder, result["video_path"])
     local_sidecar = local_video.with_suffix(".json")
-    local_list = folder / Path(result["resolutions_path"]).name
 
     copies = (
         (result["video_path"], local_video, "video"),
         (result["sidecar_path"], local_sidecar, "metadata sidecar"),
-        (result["resolutions_path"], local_list, "resolution list"),
     )
     created = []
     try:
@@ -851,12 +936,12 @@ def record_on_phone(
     printer(
         f"Saved {metadata.get('frames', '?')} frames "
         f"({float(metadata.get('seconds') or 0):.2f}s realtime video, "
+        f"{float(metadata.get('fps') or 0):.3f} fps, "
         f"{float(metadata.get('delivery_fps') or 0):.2f} fps delivered) to "
         f"{local_video}",
         flush=True,
     )
     printer(f"Metadata: {local_sidecar}", flush=True)
-    printer(f"Resolution list: {local_list}", flush=True)
 
     if getattr(args, "keep_phone_files", False):
         printer(f"Phone recording files kept at {result['work_dir']}", flush=True)

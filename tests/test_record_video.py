@@ -112,10 +112,6 @@ class RecordVideoTests(unittest.TestCase):
             self.assertEqual(
                 metadata["supported_resolutions"], ["320x240", "640x480"]
             )
-            listing = (Path(tmp) / "camera2_resolutions.txt").read_text(
-                encoding="utf-8"
-            )
-            self.assertEqual(listing, "320x240\n640x480\n")
 
             capture = cv2.VideoCapture(str(video))
             self.assertTrue(capture.isOpened())

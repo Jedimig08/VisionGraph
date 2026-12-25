@@ -288,6 +288,28 @@ class RunCaseTests(unittest.TestCase):
                     self.assertEqual(row["aruco_calls"], 0)
                     self.assertEqual(row["aruco_full_calls"], 0)
 
+    def test_replays_cached_variant_without_runtime_resizing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            video = Path(directory) / "clip.avi"
+            write_clip(video, frames=20)
+            with mock.patch.object(
+                video_detection_test.pipeline, "VisionPipeline", new=FakePipeline
+            ), mock.patch.object(
+                video_detection_test.sources, "DownscaleSource"
+            ) as downscale:
+                row = video_detection_test.run_case(
+                    video,
+                    (32, 24),
+                    "previous",
+                    (600.0, 400.0),
+                    measure_seconds=0.2,
+                )
+            downscale.assert_not_called()
+            variant = video_fixtures.variant_path(video, (32, 24), "crop")
+            self.assertTrue(variant.is_file())
+            self.assertTrue(video_fixtures.load_timestamps(variant))
+            self.assertTrue(row["passed"], row["reasons"])
+
     def test_measurement_window_stops_before_end_of_long_clip(self):
         with tempfile.TemporaryDirectory() as directory:
             video = Path(directory) / "clip.avi"
@@ -400,6 +422,61 @@ class RunCaseTests(unittest.TestCase):
         self.assertFalse(row["passed"])
         self.assertIn(
             "calibration not reached during bootstrap",
+            row["reasons"],
+        )
+
+    def test_calibration_deadline_stops_long_uncalibrated_clip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            video = Path(directory) / "clip.avi"
+            write_clip(video, frames=300)
+            with mock.patch.object(
+                video_detection_test.pipeline,
+                "VisionPipeline",
+                new=NeverCalibratedPipeline,
+            ):
+                row = video_detection_test.run_case(
+                    video,
+                    (64, 48),
+                    "previous",
+                    (600.0, 400.0),
+                    measure_seconds=8.0,
+                )
+        self.assertFalse(row["passed"])
+        self.assertEqual(row["stop_reason"], "calibration deadline")
+        self.assertLessEqual(
+            row["live_frames"], video_detection_test.MAX_CALIBRATION_FRAMES
+        )
+        self.assertTrue(
+            any("stopped after" in reason for reason in row["reasons"]),
+            row["reasons"],
+        )
+
+    def test_roi_bootstrap_deadline_stops_long_uncalibrated_clip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            video = Path(directory) / "clip.avi"
+            write_clip(video, frames=300)
+            with mock.patch.object(
+                video_detection_test.pipeline,
+                "VisionPipeline",
+                new=NeverCalibratedPipeline,
+            ):
+                row = video_detection_test.run_case(
+                    video,
+                    (64, 48),
+                    "geometric",
+                    (600.0, 400.0),
+                    measure_seconds=8.0,
+                )
+        self.assertFalse(row["passed"])
+        self.assertLessEqual(
+            row["bootstrap_frames"], video_detection_test.MAX_CALIBRATION_FRAMES
+        )
+        self.assertTrue(
+            any(
+                "calibration not reached during bootstrap" in reason
+                and "stopped after" in reason
+                for reason in row["reasons"]
+            ),
             row["reasons"],
         )
 

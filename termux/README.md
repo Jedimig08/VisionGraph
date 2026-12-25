@@ -76,9 +76,10 @@ running the vision pipeline; the installer exits with an error in that case.
 
 Phone-side recording keeps the camera capture and recording local to Termux.
 `phone_record.py` reads the local CommandHub H.264 WebSocket, saves the Annex B
-stream, remuxes it to MP4 with `ffmpeg -c:v copy`, and writes the standard
-VisionGraph sidecar and resolution list. The installer ensures `ffmpeg` and
-`ffprobe` are installed alongside `websockets`.
+stream, remuxes it to MP4 with PyAV using each frame's real arrival timestamp,
+and writes the standard VisionGraph sidecar with the actual `fps` and
+`frame_times`. The installer ensures `ffmpeg` and `ffprobe` are installed
+alongside `av` and `websockets`.
 
 From the PC, drive it through `record_video.py`:
 
@@ -91,10 +92,21 @@ The PC uses the `visiongraph-phone` SSH alias by default (`--phone SSH_HOST`
 overrides it, `--phone-port` overrides the port). It pauses
 `visiongraph-service` while recording so the camera stream is not switched to a
 different resolution, then restarts it. Progress prints live over SSH; when done
-the MP4, sidecar, and resolution list are copied into the local `videos/` folder
-via `scp`. The phone temporary directory is removed unless
+the MP4 and sidecar are copied into the local `videos/` folder via `scp`. The
+phone temporary directory is removed unless
 `--keep-phone-files` is passed. Playback timing uses the phone frame arrival
 times, preserving the realtime clip duration.
+
+To find which resolutions the phone can capture at a usable rate, run
+`phone_resolution_test.py` on the phone:
+
+```sh
+python3 ~/VisionGraph/phone_resolution_test.py --camera-id 2 --fps 30 --seconds 8
+```
+
+It probes every advertised resolution, reports frame arrivals, decoded FPS,
+and black frames, pauses and restarts the viewer, and writes
+`phone_resolution_probe.json`.
 
 Standalone on the phone, stop the viewer first if recording a different
 resolution, then run `python3 ~/VisionGraph/phone_record.py --camera-id 2

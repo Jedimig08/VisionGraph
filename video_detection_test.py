@@ -31,6 +31,8 @@ DEFAULT_MODES = tuple(name for name, _ in MODES)
 DEFAULT_MIN_COVERAGE = 0.8
 MEASURE_VIDEO_SECONDS = 8.0
 CALIBRATION_ESTIMATE_SECONDS = 60.0
+MAX_CALIBRATION_FRAMES = 120
+MAX_CALIBRATION_VIDEO_SECONDS = 15.0
 
 
 class DetectionTestError(RuntimeError):
@@ -394,10 +396,11 @@ def run_case(
 ):
     measure_seconds = _validate_measure_seconds(measure_seconds)
     marker_width, marker_height = marker_area
-    source = sources.VideoFileSource(video)
-    wrapped = None
+    replay = video_fixtures.ensure_downscaled_variant(
+        video, target, fit=fit
+    )
+    wrapped = sources.VideoFileSource(replay)
     try:
-        wrapped = sources.DownscaleSource(source, target, fit=fit)
         pipe = pipeline.VisionPipeline(
             marker_width,
             marker_height,
@@ -426,12 +429,16 @@ def run_case(
             if on_progress is not None:
                 on_progress(progress)
 
+        bootstrap_start_video = None
+        bootstrap_stopped_early = False
         if pipe.roi_detection:
             bootstrap_done = False
             while True:
                 frame = wrapped.read()
                 if frame is None:
                     break
+                if bootstrap_start_video is None:
+                    bootstrap_start_video = float(wrapped.time)
                 bootstrap_frames += 1
                 report("bootstrap", bootstrap_frames=bootstrap_frames)
                 step = pipe.bootstrap_step(frame, now=wrapped.time)
@@ -442,8 +449,21 @@ def run_case(
                     break
                 if max_frames is not None and bootstrap_frames >= max_frames:
                     break
+                if (
+                    bootstrap_frames >= MAX_CALIBRATION_FRAMES
+                    or float(wrapped.time) - bootstrap_start_video
+                    >= MAX_CALIBRATION_VIDEO_SECONDS
+                ):
+                    bootstrap_stopped_early = True
+                    break
             if not bootstrap_done:
-                reasons.append("calibration not reached during bootstrap")
+                detail = ""
+                if bootstrap_stopped_early:
+                    detail = (
+                        f" (stopped after {bootstrap_frames} frames / "
+                        f"{float(wrapped.time) - bootstrap_start_video:.1f}s)"
+                    )
+                reasons.append("calibration not reached during bootstrap" + detail)
             else:
                 priors = pipe.priors or {}
                 missing_priors = {0, 1, 2, 3, 4} - set(priors)
@@ -456,9 +476,11 @@ def run_case(
         counts, original_find, original_aruco = _instrument_live(pipe, target)
         # Wall-clock time for the live loop only (bootstrap/calibration
         # excluded): detection fps = live frames / wall seconds.  This
-        # includes decode and any downscaling, i.e. the full per-frame
-        # cost of replaying at this resolution and mode.
+        # includes decode and detection of the cached variant at this
+        # resolution and mode, with no per-frame resizing.
         live_started_wall = time.perf_counter()
+        live_start_video = None
+        calibration_stopped_early = False
         try:
             while bootstrap_done:
                 if (
@@ -475,6 +497,8 @@ def run_case(
                     stop_reason = "video ended"
                     break
                 live_frames += 1
+                if live_start_video is None:
+                    live_start_video = float(wrapped.time)
                 step = pipe.step(frame, now=wrapped.time)
                 result = step.result
                 estimate = step.estimate
@@ -508,6 +532,14 @@ def run_case(
                         live_frames=live_frames,
                         bootstrap_frames=bootstrap_frames,
                     )
+                if measure_start_video is None and (
+                    live_frames >= MAX_CALIBRATION_FRAMES
+                    or float(wrapped.time) - live_start_video
+                    >= MAX_CALIBRATION_VIDEO_SECONDS
+                ):
+                    calibration_stopped_early = True
+                    stop_reason = "calibration deadline"
+                    break
         finally:
             wall_seconds = time.perf_counter() - live_started_wall
             _restore_live(pipe, original_find, original_aruco)
@@ -515,7 +547,15 @@ def run_case(
         if live_frames == 0:
             reasons.append("no live frames were processed")
         if calibrated_frames == 0:
-            reasons.append("calibration never became active during live frames")
+            detail = ""
+            if calibration_stopped_early:
+                detail = (
+                    f" (stopped after {live_frames} frames / "
+                    f"{float(wrapped.time) - live_start_video:.1f}s)"
+                )
+            reasons.append(
+                "calibration never became active during live frames" + detail
+            )
         else:
             marker_ratio = marker4_calibrated / float(calibrated_frames)
             valid_ratio = valid_calibrated / float(calibrated_frames)
@@ -623,10 +663,7 @@ def run_case(
             "stop_reason": stop_reason,
         }
     finally:
-        if wrapped is not None:
-            wrapped.close()
-        else:
-            source.close()
+        wrapped.close()
 
 
 def run_all(args):
