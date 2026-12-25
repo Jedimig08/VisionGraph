@@ -1,6 +1,7 @@
 """Platform-independent detection, tracking, and pose pipeline."""
 
 from dataclasses import dataclass
+import math
 import time
 
 import numpy as np
@@ -10,6 +11,10 @@ import pose_estimator
 
 configure_aruco_params = marker_tracking.configure_aruco_params
 merge_marker_ids = marker_tracking.merge_marker_ids
+
+SENTINEL_ORDER = (0, 1, 3, 2)
+SENTINEL_ROTATION_FRAMES = 15
+SENTINEL_FULL_CHECK_FRAMES = 3
 
 
 @dataclass
@@ -118,6 +123,7 @@ class VisionPipeline:
         self.carriage_seed = None
         self.priors = None
         self.roi_debug = None
+        self._full_check_remaining = 0
 
     def _build_priors(self, result):
         priors = {}
@@ -382,8 +388,53 @@ class VisionPipeline:
         return self.roi_debug
 
     def step(self, frame, now=None):
-        now = time.monotonic() if now is None else float(now)
-        corners, ids, rejected_count = self.detector.detect(frame, priors=self.priors)
+        now = time.monotonic() if now is None else now
+        corner_ids = None
+        checked_ids = None
+        sentinel = None
+        if (
+            self.geometric_detection
+            and self.priors
+            and getattr(self.tracker, "calibration_sources", None)
+        ):
+            sentinel = SENTINEL_ORDER[
+                (self.seq // SENTINEL_ROTATION_FRAMES) % len(SENTINEL_ORDER)
+            ]
+            sources = getattr(self.tracker, "calibration_sources", None)
+            diagonal = math.hypot(frame.shape[1], frame.shape[0])
+            threshold = max(12.0, diagonal * 0.02)
+            sentinel_moved = (
+                sources is not None
+                and sentinel in sources
+                and sentinel in self.priors
+                and float(
+                    np.linalg.norm(
+                        np.asarray(self.priors[sentinel], dtype=np.float64).reshape(-1, 2).mean(axis=0)
+                        - sources[sentinel]
+                    )
+                )
+                > threshold
+            )
+            if self._full_check_remaining > 0:
+                self._full_check_remaining -= 1
+            elif sentinel_moved:
+                self._full_check_remaining = SENTINEL_FULL_CHECK_FRAMES
+            if self._full_check_remaining > 0:
+                corner_ids = None
+                checked_ids = None
+            else:
+                corner_ids = (sentinel,)
+                checked_ids = (4, sentinel)
+        detect_kwargs = {"priors": self.priors}
+        if corner_ids is not None:
+            detect_kwargs["corner_ids"] = corner_ids
+        corners, ids, rejected_count = self.detector.detect(frame, **detect_kwargs)
+        if (
+            corner_ids is not None
+            and sentinel is not None
+            and (ids is None or sentinel not in set(np.asarray(ids).reshape(-1).tolist()))
+        ):
+            self._full_check_remaining = 2
         if self.roi_detection:
             detector_debug = getattr(self.detector, "last_roi_debug", None)
             if detector_debug is not None:
@@ -397,11 +448,15 @@ class VisionPipeline:
                     "refinements": {},
                     "priors": {},
                 }
+        update_kwargs = {"now": now}
+        if checked_ids is not None:
+            update_kwargs["checked_ids"] = checked_ids
         result = self.tracker.update(
-            corners, ids, rejected_count, frame.shape, now=now
+            corners, ids, rejected_count, frame.shape, **update_kwargs
         )
         if self.roi_detection and result.calibrated:
-            self.priors = self._build_priors(result) or self.priors
+            fresh = self._build_priors(result) or {}
+            self.priors = fresh if self.priors is None else {**self.priors, **fresh}
         estimate = self.pose.update(result, frame=frame, now=now)
         self.seq += 1
         return Step(result=result, estimate=estimate, seq=self.seq, now=now)
@@ -414,6 +469,7 @@ class VisionPipeline:
         self.bootstrap_ready = False
         self.carriage_seed = None
         self.roi_debug = None
+        self._full_check_remaining = 0
 
     def confirm_calibration(self):
         return self.tracker.confirm_calibration()

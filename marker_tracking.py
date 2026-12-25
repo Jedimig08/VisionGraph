@@ -591,7 +591,7 @@ class ArucoMarkerDetector:
         points = np.asarray(corners, dtype=np.float32).reshape(-1, 2)
         return abs(float(self.cv2.contourArea(points)))
 
-    def detect(self, frame, priors=None):
+    def detect(self, frame, priors=None, corner_ids=None):
         roi_config = getattr(self, "roi_config", RoiConfig())
         self.last_roi_debug = None
         if roi_config.enabled:
@@ -613,15 +613,22 @@ class ArucoMarkerDetector:
                 )
             else:
                 detections, missing = self._detect_with_priors(
-                    frame, priors, roi_config
+                    frame, priors, roi_config, corner_ids=corner_ids
                 )
             ids = np.asarray(sorted(detections), dtype=np.int32).reshape(-1, 1)
             corners = [detections[int(marker_id)] for marker_id in ids.reshape(-1)]
             return corners, ids if ids.size else None, len(missing)
         return self._detect_aruco(frame)
 
-    def _detect_with_priors(self, frame, priors, roi_config=None):
+    def _detect_with_priors(self, frame, priors, roi_config=None, corner_ids=None):
         roi_config = self.roi_config if roi_config is None else roi_config
+        if corner_ids is not None:
+            allowed = set(int(marker_id) for marker_id in corner_ids) | {4}
+            priors = {
+                marker_id: corners
+                for marker_id, corners in priors.items()
+                if int(marker_id) in allowed
+            }
         scale = detection_scale(frame.shape)
         gray = subpixel_refiner._to_grayscale(frame)
         detections = {}
@@ -1326,11 +1333,19 @@ class MarkerTracker:
             for marker_id in self.calibration_ids
         }
 
-    def _invalidate_if_moved(self, live, live_corners, frame_shape):
+    def _invalidate_if_moved(self, live, live_corners, frame_shape, checked_ids=None):
         diagonal = math.hypot(frame_shape[1], frame_shape[0])
         movement_threshold = max(12.0, diagonal * 0.02)
         moved_corners = 0
+        checked = (
+            set(self.calibration_ids)
+            if checked_ids is None
+            else set(int(marker_id) for marker_id in checked_ids)
+            & set(self.calibration_ids)
+        )
         for marker_id in self.calibration_ids:
+            if marker_id not in checked:
+                continue
             center = live.get(marker_id)
             if center is None:
                 self.movement_samples[marker_id].append(False)
@@ -1443,7 +1458,7 @@ class MarkerTracker:
                     is_live=False,
                 )
 
-    def update(self, corners, ids, rejected_count, frame_shape, now=None):
+    def update(self, corners, ids, rejected_count, frame_shape, now=None, checked_ids=None):
         now = time.monotonic() if now is None else now
         live = {}
         live_corners = {}
@@ -1487,7 +1502,9 @@ class MarkerTracker:
 
         moved = False
         if self.calibration is not None:
-            moved = self._invalidate_if_moved(live, live_corners, frame_shape)
+            moved = self._invalidate_if_moved(
+                live, live_corners, frame_shape, checked_ids=checked_ids
+            )
         self._update_calibration_candidates(live, live_corners, frame_shape, now)
         if self.calibration is None and not moved:
             self._make_calibration(frame_shape)

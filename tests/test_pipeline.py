@@ -220,6 +220,51 @@ class VisionPipelineTests(unittest.TestCase):
         priors = pipe.finish_bootstrap()
         np.testing.assert_allclose(priors[4], carriage_seed)
 
+    def _sentinel_setup(self):
+        import cv2
+
+        frame = np.full((480, 640, 3), 245, dtype=np.uint8)
+        centers = {0: (80, 80), 1: (560, 80), 3: (560, 400), 2: (80, 400), 4: (320, 240)}
+        truth = {}
+        for marker_id, (cx, cy) in centers.items():
+            size = 36
+            outer = np.asarray(
+                [[cx - size, cy - size], [cx + size, cy - size],
+                 [cx + size, cy + size], [cx - size, cy + size]],
+                dtype=np.int32,
+            )
+            cv2.fillConvexPoly(frame, outer, (20, 20, 20))
+            inner = (outer - np.asarray([cx, cy])) * 0.65 + np.asarray([cx, cy])
+            cv2.fillConvexPoly(frame, inner.astype(np.int32), (235, 235, 235))
+            truth[marker_id] = outer.astype(np.float64)
+        pipe = pipeline.VisionPipeline(
+            600, 400, roi_detection=True, geometric_detection=True
+        )
+        pipe.priors = {mid: pts.copy() for mid, pts in truth.items()}
+        pipe.tracker.calibration_sources = {
+            mid: truth[mid].mean(axis=0) for mid in (0, 1, 3, 2)
+        }
+        pipe.tracker.calibration = np.eye(3)
+        return pipe, frame, truth
+
+    def test_geometric_sentinel_checks_only_carriage_and_one_corner(self):
+        pipe, frame, _truth = self._sentinel_setup()
+        pipe.step(frame, now=1.0)
+        self.assertEqual(set(pipe.roi_debug["refinements"]), {4, 0})
+        self.assertEqual(set(pipe.priors), {0, 1, 2, 3, 4})
+
+    def test_geometric_sentinel_movement_triggers_full_corner_check(self):
+        pipe, frame, _truth = self._sentinel_setup()
+        pipe.priors[0] = pipe.priors[0] + 100.0
+        pipe.step(frame, now=1.0)
+        self.assertEqual(set(pipe.roi_debug["refinements"]), {0, 1, 2, 3, 4})
+
+    def test_geometric_rotates_sentinel_over_frames(self):
+        pipe, frame, _truth = self._sentinel_setup()
+        pipe.seq = pipeline.SENTINEL_ROTATION_FRAMES
+        pipe.step(frame, now=1.0)
+        self.assertEqual(set(pipe.roi_debug["refinements"]), {4, 1})
+
     def test_roi_modes_are_configured_on_the_detector(self):
         pipe = pipeline.VisionPipeline(
             600,
