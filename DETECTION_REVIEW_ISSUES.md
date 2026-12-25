@@ -99,7 +99,10 @@ fps before vs after, and does every case still pass?
    are no longer cut off at ~2s.
 
 **Open question answer:** 48/48 cases pass after the fixes (100% marker 4
-and valid pose). Overall average detection fps is 3.0 fps across the full
-16x3 matrix (1.6 prev / 4.2 prev-with-ROI / 8.2 geometric); the average is
-dominated by the 0.4–1.2 fps `previous` cases at 4K. On the 640x480–960x720
-targets detection runs at 14–28 fps.
+and valid pose). A later optimization shares one float32 grayscale conversion
+per frame and caches the marker warp masks, raising geometric to 10.9 fps
+average (faster than prev-ROI at all 16 resolutions). In a single-process
+run on cached variants geometric averages 50.8 fps (prev 6.9, prev-with-ROI
+19.0), exceeding the camera's 27.19 fps up to 4000x1800. The 3-worker matrix
+averages (1.5 prev / 4.2 prev-with-ROI / 10.9 geometric, overall 3.1 fps) are
+depressed by CPU oversubscription — OpenCV uses 4 threads per worker.

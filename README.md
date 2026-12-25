@@ -214,7 +214,8 @@ completes, if marker `4` or a valid pose is missing on more than
   downscaling. Geometric bootstrap accepts ArUco corners when subpixel box
   refinement fails, and live geometric ROI tracking uses C++ `cornerSubPix`
   (with `locate_square_in_box` as fallback) plus dark-border confirmation so
-  dark-centered ArUco patterns are not rejected. Each non-native target
+  dark-centered ArUco patterns are not rejected; the frame is converted to
+  float32 grayscale once per frame and marker warp masks are cached. Each non-native target
   resolution is generated once as a cached MP4 under `videos/.downscaled/`
   (regenerated only when the source clip changes) with a
   `<variant>.timestamps.json` sidecar preserving each frame's real presentation
