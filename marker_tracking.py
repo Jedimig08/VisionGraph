@@ -625,7 +625,12 @@ class ArucoMarkerDetector:
     def _detect_with_priors(self, frame, priors, roi_config=None):
         roi_config = self.roi_config if roi_config is None else roi_config
         scale = detection_scale(frame.shape)
-        gray = frame if len(np.asarray(frame).shape) == 2 else self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2GRAY)
+        frame_array = np.asarray(frame)
+        gray = (
+            self.cv2.cvtColor(frame_array, self.cv2.COLOR_BGR2GRAY)
+            if frame_array.ndim == 3
+            else np.asarray(frame_array, dtype=np.uint8)
+        )
         detections = {}
         missing = []
         debug = {
@@ -644,6 +649,13 @@ class ArucoMarkerDetector:
             search_radius_px=roi_config.search_radius_px,
             max_corner_shift_px=roi_config.max_corner_shift_px,
         )
+        criteria = (
+            self.cv2.TERM_CRITERIA_EPS | self.cv2.TERM_CRITERIA_MAX_ITER,
+            10,
+            0.02,
+        )
+        window = max(2, int(round(5 * scale)))
+        max_shift = float(roi_config.max_corner_shift_px) * scale
         for marker_id, prior in priors.items():
             marker_id = int(marker_id)
             prior = np.asarray(prior, dtype=np.float64).reshape(-1, 2)
@@ -655,21 +667,32 @@ class ArucoMarkerDetector:
             ) * scale
             box = _box_for_points(prior, box_px, frame.shape)
             debug["boxes"][marker_id] = box
-            result = subpixel_refiner.locate_square_in_box(
-                gray, box, approx_corners=prior, config=refiner_cfg
-            )
-            refinement = {
-                "success": bool(result.success and result.corners is not None),
-                "reason": getattr(result, "reason", ""),
-                "corners": prior.copy(),
-            }
-            if result.corners is not None:
-                refinement["corners"] = np.asarray(result.corners, dtype=np.float64).reshape(-1, 2).copy()
+            points = np.asarray(prior, dtype=np.float32).reshape(-1, 1, 2)
+            self.cv2.cornerSubPix(gray, points, (window, window), (0, 0), criteria)
+            corners = points.reshape(4, 2).astype(np.float64)
+            shift = float(np.linalg.norm(corners - prior, axis=1).max())
+            if shift > max_shift:
+                result = subpixel_refiner.locate_square_in_box(
+                    gray, box, approx_corners=prior, config=refiner_cfg
+                )
+                refinement = {
+                    "success": bool(result.success and result.corners is not None),
+                    "reason": getattr(result, "reason", ""),
+                    "corners": prior.copy(),
+                }
+                if result.corners is not None:
+                    refinement["corners"] = np.asarray(result.corners, dtype=np.float64).reshape(-1, 2).copy()
+                corners = refinement["corners"]
+            else:
+                refinement = {
+                    "success": True,
+                    "reason": "",
+                    "corners": corners.copy(),
+                }
             debug["refinements"][marker_id] = refinement
             if not refinement["success"]:
                 missing.append(marker_id)
                 continue
-            corners = refinement["corners"]
             if marker_id == 4 and roi_config.geometric_detection:
                 debug["confirmations"][marker_id] = {
                     "confirmed": True,
@@ -680,14 +703,18 @@ class ArucoMarkerDetector:
                 }
             else:
                 measured = subpixel_refiner.confirm_black_white_marker(gray, corners)
+                accepted = measured.confirmed or (
+                    shift <= max_shift
+                    and subpixel_refiner.confirm_dark_border(gray, corners)
+                )
                 debug["confirmations"][marker_id] = {
-                    "confirmed": bool(measured.confirmed),
-                    "reason": measured.reason,
+                    "confirmed": bool(accepted),
+                    "reason": "" if accepted and not measured.confirmed else measured.reason,
                     "contrast": float(measured.contrast),
                     "border_median": float(measured.border_median),
                     "inner_median": float(measured.inner_median),
                 }
-                if not measured.confirmed:
+                if not accepted:
                     refinement["success"] = False
                     refinement["reason"] = measured.reason
                     missing.append(marker_id)

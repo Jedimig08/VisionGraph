@@ -713,6 +713,50 @@ class GeometricDetectionTests(unittest.TestCase):
             "ArUco", detector.last_roi_debug["confirmations"][4]["reason"]
         )
 
+    def test_geometric_roi_uses_corner_subpix_fast_path(self):
+        frame, truth = self.make_frame()
+        detector = marker_tracking.ArucoMarkerDetector(
+            roi_config=marker_tracking.RoiConfig(
+                enabled=True, geometric_detection=True
+            )
+        )
+        priors = {
+            marker_id: corners.copy() for marker_id, corners in truth.items()
+        }
+        with mock.patch.object(
+            marker_tracking.subpixel_refiner,
+            "locate_square_in_box",
+            side_effect=AssertionError("cornerSubPix should avoid line-fit fallback"),
+        ):
+            corners, ids, _rejected = detector.detect(frame, priors=priors)
+        self.assertEqual(set(np.asarray(ids).reshape(-1).tolist()), {0, 1, 2, 3, 4})
+        self.assertEqual(len(corners), 5)
+
+    def test_geometric_roi_accepts_dark_centered_markers(self):
+        frame, truth = self.make_frame()
+        detector = marker_tracking.ArucoMarkerDetector(
+            roi_config=marker_tracking.RoiConfig(
+                enabled=True, geometric_detection=True
+            )
+        )
+        dark_centre = marker_tracking.subpixel_refiner.MarkerContrast(
+            confirmed=False,
+            border_median=20.0,
+            inner_median=15.0,
+            contrast=-5.0,
+            reason="inner not light",
+        )
+        with mock.patch.object(
+            marker_tracking.subpixel_refiner,
+            "confirm_black_white_marker",
+            return_value=dark_centre,
+        ):
+            corners, ids, _rejected = detector.detect(
+                frame, priors={mid: c.copy() for mid, c in truth.items()}
+            )
+        self.assertEqual(set(np.asarray(ids).reshape(-1).tolist()), {0, 1, 2, 3, 4})
+        self.assertEqual(len(corners), 5)
+
     def test_detect_seed_carriage_returns_only_id_four(self):
         detector = marker_tracking.ArucoMarkerDetector.__new__(
             marker_tracking.ArucoMarkerDetector

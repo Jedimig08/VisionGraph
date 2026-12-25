@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import math
 
 import cv2
+from functools import lru_cache
 import numpy as np
 
 
@@ -146,6 +147,36 @@ def confirm_black_white_marker(
     return MarkerContrast(True, border_median, inner_median, contrast, "")
 
 
+def confirm_dark_border(gray, corners, size=32, max_border_median=150.0, min_std=15.0):
+    """Check that a warped marker patch has a dark border and real structure."""
+    try:
+        image = _to_grayscale(gray)
+    except (TypeError, ValueError):
+        return False
+    points = np.asarray(corners, dtype=np.float64)
+    if points.shape != (4, 2) or not np.isfinite(points).all():
+        return False
+    ordered = order_corners_by_position(points).astype(np.float32)
+    destination = np.asarray(
+        [[0.0, 0.0], [size - 1, 0.0], [size - 1, size - 1], [0.0, size - 1]],
+        dtype=np.float32,
+    )
+    transform = cv2.getPerspectiveTransform(ordered, destination)
+    if transform is None:
+        return False
+    warped = cv2.warpPerspective(
+        image, transform, (size, size), flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT, borderValue=255.0,
+    )
+    axis = np.linspace(0.0, 1.0, size, dtype=np.float64)
+    xx, yy = np.meshgrid(axis, axis)
+    border = (xx < 0.18) | (xx > 0.82) | (yy < 0.18) | (yy > 0.82)
+    return (
+        float(np.median(warped[border])) < max_border_median
+        and float(warped.std()) > min_std
+    )
+
+
 def _failure(reason):
     return SubpixelRefinement(success=False, reason=reason)
 
@@ -175,25 +206,27 @@ def _bilinear(image, x, y):
         & (x <= width - 1.0)
         & (y <= height - 1.0)
     )
-    clipped_x = np.clip(x, 0.0, width - 1.0)
-    clipped_y = np.clip(y, 0.0, height - 1.0)
-    x0 = np.floor(clipped_x).astype(np.int32)
-    y0 = np.floor(clipped_y).astype(np.int32)
-    x1 = np.minimum(x0 + 1, width - 1)
-    y1 = np.minimum(y0 + 1, height - 1)
-    fx = clipped_x - x0
-    fy = clipped_y - y0
-    top = image[y0, x0] * (1.0 - fx) + image[y0, x1] * fx
-    bottom = image[y1, x0] * (1.0 - fx) + image[y1, x1] * fx
-    return top * (1.0 - fy) + bottom * fy, valid
+    map_x = np.clip(x, 0.0, width - 1.0).astype(np.float32)
+    map_y = np.clip(y, 0.0, height - 1.0).astype(np.float32)
+    intensities = cv2.remap(
+        image,
+        map_x,
+        map_y,
+        interpolation=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    return intensities, valid
+
+
+@lru_cache(maxsize=32)
+def _cached_offsets(radius, step):
+    reach = max(1, int(math.ceil(radius / step)))
+    return np.linspace(-radius, radius, 2 * reach + 1)
 
 
 def _scan_offsets(config):
-    reach = max(1, int(math.ceil(config.search_radius_px / config.scan_step_px)))
-    return np.linspace(
-        -config.search_radius_px,
-        config.search_radius_px,
-        2 * reach + 1,
+    return _cached_offsets(
+        float(config.search_radius_px), float(config.scan_step_px)
     )
 
 
@@ -216,38 +249,53 @@ def _edge_points(gray, p0, p1, config):
     xs = base[:, 0, None] + offsets[None, :] * normal[0]
     ys = base[:, 1, None] + offsets[None, :] * normal[1]
     intensities, valid = _bilinear(gray, xs, ys)
-
-    points = []
-    for sample_index in range(base.shape[0]):
-        if not np.all(valid[sample_index]):
-            continue
-        gradient = np.gradient(intensities[sample_index], offsets)
-        magnitude = np.abs(gradient)
-        candidates = []
-        for peak_index in range(1, len(offsets) - 1):
-            value = magnitude[peak_index]
-            if value < config.min_gradient:
-                continue
-            if value >= magnitude[peak_index - 1] and value >= magnitude[peak_index + 1]:
-                candidates.append(peak_index)
-        if not candidates:
-            continue
-        peak_index = min(candidates, key=lambda index: abs(offsets[index]))
-        delta = 0.0
-        if 0 < peak_index < len(offsets) - 1:
-            left = magnitude[peak_index - 1]
-            centre = magnitude[peak_index]
-            right = magnitude[peak_index + 1]
-            denominator = left - 2.0 * centre + right
-            if abs(denominator) > 1e-9:
-                delta = 0.5 * (left - right) / denominator
-                delta = float(np.clip(delta, -0.5, 0.5))
-        offset = offsets[peak_index] + delta * spacing
-        points.append(base[sample_index] + offset * normal)
-
-    if not points:
+    valid_rows = np.flatnonzero(np.all(valid, axis=1))
+    if valid_rows.size == 0:
         return None, "no sharp edge transitions found"
-    return np.asarray(points, dtype=np.float64), ""
+
+    magnitude = np.abs(np.gradient(intensities[valid_rows], offsets, axis=1))
+    interior = magnitude[:, 1:-1]
+    columns = np.arange(1, len(offsets) - 1)[None, :]
+    is_peak = (
+        (interior >= magnitude[:, :-2])
+        & (interior >= magnitude[:, 2:])
+        & (interior >= config.min_gradient)
+    )
+    has_peak = np.any(is_peak, axis=1)
+    if not np.any(has_peak):
+        return None, "no sharp edge transitions found"
+
+    rows = valid_rows[has_peak]
+    peak_index = np.argmin(np.where(is_peak[has_peak], columns, len(offsets)), axis=1) + 1
+    left = magnitude[has_peak, peak_index - 1]
+    centre = magnitude[has_peak, peak_index]
+    right = magnitude[has_peak, peak_index + 1]
+    denominator = left - 2.0 * centre + right
+    safe = np.where(np.abs(denominator) > 1e-9, denominator, 1.0)
+    delta = np.clip(0.5 * (left - right) / safe, -0.5, 0.5)
+    delta = np.where(np.abs(denominator) > 1e-9, delta, 0.0)
+    offset = offsets[peak_index] + delta * spacing
+    points = base[rows] + offset[:, None] * normal[None, :]
+    return points, ""
+
+
+def _fast_median(values):
+    count = values.size
+    if count == 0:
+        return 0.0
+    middle = count // 2
+    partitioned = np.partition(values, middle)
+    if count % 2:
+        return float(partitioned[middle])
+    return 0.5 * (float(partitioned[middle - 1]) + float(partitioned[middle]))
+
+
+def _principal_direction(centred):
+    sxx = float(centred[:, 0] @ centred[:, 0])
+    sxy = float(centred[:, 0] @ centred[:, 1])
+    syy = float(centred[:, 1] @ centred[:, 1])
+    theta = 0.5 * math.atan2(2.0 * sxy, sxx - syy)
+    return np.asarray([math.cos(theta), math.sin(theta)], dtype=np.float64)
 
 
 def _fit_line(points, config):
@@ -255,15 +303,14 @@ def _fit_line(points, config):
         return None
     centroid = points.mean(axis=0)
     centred = points - centroid
-    if float(np.linalg.norm(centred)) < 1e-9:
+    if float(centred[:, 0] @ centred[:, 0] + centred[:, 1] @ centred[:, 1]) < 1e-18:
         return None
-    _, _, right_vectors = np.linalg.svd(centred, full_matrices=False)
-    direction = right_vectors[0]
+    direction = _principal_direction(centred)
     normal = np.asarray([-direction[1], direction[0]], dtype=np.float64)
 
     residuals = np.abs(centred @ normal)
-    median = float(np.median(residuals))
-    mad = float(np.median(np.abs(residuals - median)))
+    median = _fast_median(residuals)
+    mad = _fast_median(np.abs(residuals - median))
     sigma = 1.4826 * mad
     cutoff = max(0.5, min(config.max_fit_error_px, median + 3.0 * sigma))
     inlier_mask = residuals <= cutoff
@@ -273,11 +320,10 @@ def _fit_line(points, config):
 
     centroid = inliers.mean(axis=0)
     centred = inliers - centroid
-    _, _, right_vectors = np.linalg.svd(centred, full_matrices=False)
-    direction = right_vectors[0]
+    direction = _principal_direction(centred)
     normal = np.asarray([-direction[1], direction[0]], dtype=np.float64)
     residuals = np.abs(centred @ normal)
-    rms_error = float(np.sqrt(np.mean(residuals**2)))
+    rms_error = float(math.sqrt(float(residuals @ residuals) / residuals.size))
     if rms_error > config.max_fit_error_px:
         return None
 
@@ -442,11 +488,11 @@ def adaptive_config(
         max(int(frame_shape[0]), int(frame_shape[1])) / float(base_resolution),
     )
     values = {
-        "samples_per_edge": max(24, int(round(24 * scale))),
-        "search_radius_px": float(search_radius_px) * scale,
+        "samples_per_edge": max(12, int(round(12 * scale))),
+        "search_radius_px": float(search_radius_px) * 0.6 * scale,
         "scan_step_px": 0.25 * scale,
         "min_gradient": 15.0 / scale,
-        "min_inliers_per_edge": max(6, int(round(6 * scale))),
+        "min_inliers_per_edge": max(4, int(round(4 * scale))),
         "max_fit_error_px": 1.5 * scale,
         "max_corner_shift_px": float(max_corner_shift_px) * scale,
         "min_edge_length_px": 8.0 * scale,
@@ -543,22 +589,6 @@ def locate_square_in_box(gray, box, approx_corners=None, config=None):
     if crop.shape[0] < 8 or crop.shape[1] < 8:
         return _failure("box too small")
 
-    configs = [config]
-    wider = SubpixelRefinerConfig(
-        enabled=config.enabled,
-        samples_per_edge=max(config.samples_per_edge, 32),
-        search_radius_px=max(config.search_radius_px, 5.0),
-        scan_step_px=config.scan_step_px,
-        min_gradient=max(5.0, config.min_gradient * 0.7),
-        min_inliers_per_edge=min(4, config.min_inliers_per_edge),
-        max_fit_error_px=max(config.max_fit_error_px, 2.0),
-        max_corner_shift_px=max(config.max_corner_shift_px, 8.0),
-        edge_margin=config.edge_margin,
-        min_edge_length_px=config.min_edge_length_px,
-    )
-    if wider != config:
-        configs.append(wider)
-
     candidates = []
     if approx_corners is None:
         base = _largest_quadrilateral(crop)
@@ -582,12 +612,12 @@ def locate_square_in_box(gray, box, approx_corners=None, config=None):
         approx[:, 1] = np.clip(approx[:, 1], 2.0, crop.shape[0] - 3.0)
         candidates.append(approx)
 
-    best = None
-    for cfg in configs:
+    def attempt(cfg):
+        best_result = None
         for approx in candidates:
             current = approx
             result = None
-            for _ in range(4):
+            for _ in range(2):
                 result = refine_marker_corners(crop, current, cfg)
                 if not result.success or result.corners is None:
                     break
@@ -597,16 +627,43 @@ def locate_square_in_box(gray, box, approx_corners=None, config=None):
                     break
                 current = next_corners
             if result is not None and result.success and result.corners is not None:
-                return SubpixelRefinement(
-                    success=True,
-                    corners=np.asarray(current, dtype=np.float64) + np.asarray([x0, y0], dtype=np.float64),
-                    rms_error_px=result.rms_error_px,
-                    edge_rms_px=result.edge_rms_px,
-                    max_corner_shift_px=result.max_corner_shift_px,
-                    reason="",
+                return (
+                    SubpixelRefinement(
+                        success=True,
+                        corners=np.asarray(current, dtype=np.float64)
+                        + np.asarray([x0, y0], dtype=np.float64),
+                        rms_error_px=result.rms_error_px,
+                        edge_rms_px=result.edge_rms_px,
+                        max_corner_shift_px=result.max_corner_shift_px,
+                        reason="",
+                    ),
+                    None,
                 )
             if result is not None:
-                best = result
+                best_result = result
+        return None, best_result
+
+    refined, best = attempt(config)
+    if refined is not None:
+        return refined
+    wider = SubpixelRefinerConfig(
+        enabled=config.enabled,
+        samples_per_edge=max(config.samples_per_edge, 24),
+        search_radius_px=max(config.search_radius_px, 4.0),
+        scan_step_px=config.scan_step_px,
+        min_gradient=max(5.0, config.min_gradient * 0.7),
+        min_inliers_per_edge=min(4, config.min_inliers_per_edge),
+        max_fit_error_px=max(config.max_fit_error_px, 2.0),
+        max_corner_shift_px=max(config.max_corner_shift_px, 8.0),
+        edge_margin=config.edge_margin,
+        min_edge_length_px=config.min_edge_length_px,
+    )
+    if wider != config:
+        refined, wider_best = attempt(wider)
+        if refined is not None:
+            return refined
+        if wider_best is not None:
+            best = wider_best
 
     return best if best is not None else _failure("no quadrilateral found")
 

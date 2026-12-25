@@ -211,8 +211,10 @@ completes, if marker `4` or a valid pose is missing on more than
   the whole clip. ArUco threshold windows, CLAHE tiles, geometric blob/candidate
   filters, ROI box sizes, and subpixel refinement parameters all scale with
   frame resolution (base 960px), so detection runs at full resolution without
-  downscaling; geometric bootstrap also accepts ArUco corners when subpixel box
-  refinement fails. Each non-native target
+  downscaling. Geometric bootstrap accepts ArUco corners when subpixel box
+  refinement fails, and live geometric ROI tracking uses C++ `cornerSubPix`
+  (with `locate_square_in_box` as fallback) plus dark-border confirmation so
+  dark-centered ArUco patterns are not rejected. Each non-native target
   resolution is generated once as a cached MP4 under `videos/.downscaled/`
   (regenerated only when the source clip changes) with a
   `<variant>.timestamps.json` sidecar preserving each frame's real presentation

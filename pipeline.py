@@ -225,6 +225,7 @@ class VisionPipeline:
                 "reason": "ArUco carriage seed",
             }
         scale = marker_tracking.detection_scale(frame.shape)
+        gray = marker_tracking.subpixel_refiner._to_grayscale(frame)
         refiner_cfg = marker_tracking.subpixel_refiner.adaptive_config(
             frame.shape,
             search_radius_px=self.detector.roi_config.search_radius_px,
@@ -245,7 +246,7 @@ class VisionPipeline:
             )
             boxes[marker_id] = box
             located = marker_tracking.subpixel_refiner.locate_square_in_box(
-                frame, box, approx_corners=approx, config=refiner_cfg
+                gray, box, approx_corners=approx, config=refiner_cfg
             )
             refined = bool(located.success and located.corners is not None)
             corners = (
@@ -274,7 +275,7 @@ class VisionPipeline:
                 }
             elif success:
                 measured = marker_tracking.subpixel_refiner.confirm_black_white_marker(
-                    frame, corners
+                    gray, corners
                 )
                 success = bool(measured.confirmed)
                 reason = measured.reason
