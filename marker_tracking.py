@@ -623,12 +623,7 @@ class ArucoMarkerDetector:
     def _detect_with_priors(self, frame, priors, roi_config=None):
         roi_config = self.roi_config if roi_config is None else roi_config
         scale = detection_scale(frame.shape)
-        frame_array = np.asarray(frame)
-        gray = (
-            self.cv2.cvtColor(frame_array, self.cv2.COLOR_BGR2GRAY)
-            if frame_array.ndim == 3
-            else np.asarray(frame_array, dtype=np.uint8)
-        )
+        gray = subpixel_refiner._to_grayscale(frame)
         detections = {}
         missing = []
         debug = {

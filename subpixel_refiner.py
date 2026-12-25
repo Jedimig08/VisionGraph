@@ -81,6 +81,30 @@ class MarkerContrast:
     reason: str = ""
 
 
+@lru_cache(maxsize=16)
+def _marker_masks(size, border_fraction, inner_fraction):
+    axis = np.linspace(0.0, 1.0, size, dtype=np.float64)
+    xx, yy = np.meshgrid(axis, axis)
+    border = (
+        (xx < border_fraction)
+        | (xx > 1.0 - border_fraction)
+        | (yy < border_fraction)
+        | (yy > 1.0 - border_fraction)
+    )
+    inner_half = inner_fraction / 2.0
+    inner = (
+        (xx >= 0.5 - inner_half)
+        & (xx <= 0.5 + inner_half)
+        & (yy >= 0.5 - inner_half)
+        & (yy <= 0.5 + inner_half)
+    )
+    destination = np.asarray(
+        [[0.0, 0.0], [size - 1, 0.0], [size - 1, size - 1], [0.0, size - 1]],
+        dtype=np.float32,
+    )
+    return border, inner, destination
+
+
 def confirm_black_white_marker(
     gray,
     corners,
@@ -101,9 +125,8 @@ def confirm_black_white_marker(
         return MarkerContrast(False, 0.0, 0.0, 0.0, "invalid corners")
 
     ordered = order_corners_by_position(points).astype(np.float32)
-    destination = np.asarray(
-        [[0.0, 0.0], [size - 1, 0.0], [size - 1, size - 1], [0.0, size - 1]],
-        dtype=np.float32,
+    border, inner, destination = _marker_masks(
+        size, border_fraction, inner_fraction
     )
     transform = cv2.getPerspectiveTransform(ordered, destination)
     if transform is None:
@@ -116,21 +139,6 @@ def confirm_black_white_marker(
         flags=cv2.INTER_LINEAR,
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=255.0,
-    )
-    axis = np.linspace(0.0, 1.0, size, dtype=np.float64)
-    xx, yy = np.meshgrid(axis, axis)
-    border = (
-        (xx < border_fraction)
-        | (xx > 1.0 - border_fraction)
-        | (yy < border_fraction)
-        | (yy > 1.0 - border_fraction)
-    )
-    inner_half = inner_fraction / 2.0
-    inner = (
-        (xx >= 0.5 - inner_half)
-        & (xx <= 0.5 + inner_half)
-        & (yy >= 0.5 - inner_half)
-        & (yy <= 0.5 + inner_half)
     )
     if not np.any(border) or not np.any(inner):
         return MarkerContrast(False, 0.0, 0.0, 0.0, "invalid sample masks")
@@ -157,10 +165,7 @@ def confirm_dark_border(gray, corners, size=32, max_border_median=150.0, min_std
     if points.shape != (4, 2) or not np.isfinite(points).all():
         return False
     ordered = order_corners_by_position(points).astype(np.float32)
-    destination = np.asarray(
-        [[0.0, 0.0], [size - 1, 0.0], [size - 1, size - 1], [0.0, size - 1]],
-        dtype=np.float32,
-    )
+    border, _inner, destination = _marker_masks(size, 0.18, 0.55)
     transform = cv2.getPerspectiveTransform(ordered, destination)
     if transform is None:
         return False
@@ -168,9 +173,6 @@ def confirm_dark_border(gray, corners, size=32, max_border_median=150.0, min_std
         image, transform, (size, size), flags=cv2.INTER_LINEAR,
         borderMode=cv2.BORDER_CONSTANT, borderValue=255.0,
     )
-    axis = np.linspace(0.0, 1.0, size, dtype=np.float64)
-    xx, yy = np.meshgrid(axis, axis)
-    border = (xx < 0.18) | (xx > 0.82) | (yy < 0.18) | (yy > 0.82)
     return (
         float(np.median(warped[border])) < max_border_median
         and float(warped.std()) > min_std
