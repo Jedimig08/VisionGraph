@@ -305,6 +305,24 @@ class VariantTests(unittest.TestCase):
             np.testing.assert_allclose(frame[:3, :, :].mean(), 0.0, atol=2.0)
             np.testing.assert_allclose(frame[10:22, :, :].mean(), 180.0, atol=5.0)
 
+    def test_interrupted_variant_creation_leaves_no_partial_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clip.mp4"
+            write_video(video, size=(64, 48), fps=15.0, frames=3)
+            variant = video_fixtures.variant_path(video, (32, 24), fit="crop")
+            with mock.patch.object(
+                video_fixtures, "save_timestamps", side_effect=OSError("interrupted")
+            ):
+                with self.assertRaises(OSError):
+                    video_fixtures.ensure_downscaled_variant(
+                        video, (32, 24), fit="crop", printer=None
+                    )
+            self.assertFalse(variant.exists())
+            self.assertFalse(video_fixtures.timestamps_path(variant).exists())
+            self.assertEqual(
+                list((Path(tmp) / video_fixtures.DOWNSCALED_DIR_NAME).iterdir()), []
+            )
+
     def test_source_update_regenerates_variant(self):
         with tempfile.TemporaryDirectory() as tmp:
             video = Path(tmp) / "clip.mp4"

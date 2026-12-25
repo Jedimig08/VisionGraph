@@ -443,8 +443,9 @@ class RunCaseTests(unittest.TestCase):
                 )
         self.assertFalse(row["passed"])
         self.assertEqual(row["stop_reason"], "calibration deadline")
-        self.assertLessEqual(
-            row["live_frames"], video_detection_test.MAX_CALIBRATION_FRAMES
+        self.assertLess(row["live_frames"], 300)
+        self.assertAlmostEqual(
+            row["measured_video_seconds"], 0.0, places=3
         )
         self.assertTrue(
             any("stopped after" in reason for reason in row["reasons"]),
@@ -468,9 +469,7 @@ class RunCaseTests(unittest.TestCase):
                     measure_seconds=8.0,
                 )
         self.assertFalse(row["passed"])
-        self.assertLessEqual(
-            row["bootstrap_frames"], video_detection_test.MAX_CALIBRATION_FRAMES
-        )
+        self.assertLess(row["bootstrap_frames"], 300)
         self.assertTrue(
             any(
                 "calibration not reached during bootstrap" in reason

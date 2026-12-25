@@ -207,8 +207,8 @@ calibration is not reached and confirmed, if the clip ends before the window
 completes, if marker `4` or a valid pose is missing on more than
 `--min-coverage` (default 80%) of calibrated live frames, or if a ROI mode scans
   the full frame again. They assert no timing values. A case that cannot
-  calibrate stops after 120 frames or 15s of video time instead of replaying
-  the whole clip. ArUco threshold windows, CLAHE tiles, geometric blob/candidate
+  calibrate stops after 15s of video time (with an fps-scaled frame safety
+  cap) instead of replaying the whole clip. ArUco threshold windows, CLAHE tiles, geometric blob/candidate
   filters, ROI box sizes, and subpixel refinement parameters all scale with
   frame resolution (base 960px), so detection runs at full resolution without
   downscaling. Geometric bootstrap accepts ArUco corners when subpixel box

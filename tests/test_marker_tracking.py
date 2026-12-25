@@ -874,7 +874,7 @@ class GeometricDetectionTests(unittest.TestCase):
         }
         montage_corners = [
             np.asarray([[[5, 5], [15, 5], [15, 15], [5, 15]]], dtype=np.float32),
-            np.asarray([[[8, 6], [18, 6], [18, 16], [8, 16]]], dtype=np.float32),
+            np.asarray([[[48, 6], [58, 6], [58, 16], [48, 16]]], dtype=np.float32),
         ]
         montage_ids = np.asarray([[0], [1]], dtype=np.int32)
 
@@ -895,6 +895,44 @@ class GeometricDetectionTests(unittest.TestCase):
         np.testing.assert_allclose(
             by_id[1],
             montage_corners[1].reshape(4, 2)
+            + np.asarray([200.0 - 40.0, 100.0]),
+        )
+
+    def test_previous_with_roi_prefers_nearest_candidate_and_rejects_seam_crossers(self):
+        frame = np.zeros((200, 300, 3), dtype=np.uint8)
+        config = marker_tracking.RoiConfig(
+            enabled=True, previous_with_roi=True, corner_box_px=40
+        )
+        detector = marker_tracking.ArucoMarkerDetector(roi_config=config)
+        priors = {
+            0: np.asarray([[20, 20], [60, 20], [60, 60], [20, 60]], dtype=np.float64),
+            1: np.asarray([[200, 100], [240, 100], [240, 140], [200, 140]], dtype=np.float64),
+        }
+        def corners_at(x, y, size=10):
+            return np.asarray(
+                [[[x, y], [x + size, y], [x + size, y + size], [x, y + size]]],
+                dtype=np.float32,
+            )
+        montage_corners = [
+            corners_at(5, 5),
+            corners_at(15, 15),
+            corners_at(2, 6),
+            corners_at(48, 6),
+        ]
+        montage_ids = np.asarray([[0], [0], [1], [1]], dtype=np.int32)
+        with mock.patch.object(
+            detector,
+            "_detect_aruco",
+            return_value=(montage_corners, montage_ids, 0),
+        ):
+            corners, ids, _rejected = detector.detect(frame, priors=priors)
+        by_id = {int(mid): np.asarray(c).reshape(4, 2) for c, mid in zip(corners, np.asarray(ids).reshape(-1))}
+        np.testing.assert_allclose(
+            by_id[0], montage_corners[1].reshape(4, 2) + np.asarray([20.0, 20.0])
+        )
+        np.testing.assert_allclose(
+            by_id[1],
+            montage_corners[3].reshape(4, 2)
             + np.asarray([200.0 - 40.0, 100.0]),
         )
 
@@ -1060,6 +1098,19 @@ class AdaptiveDetectionTests(unittest.TestCase):
         self.assertGreater(large.adaptiveThreshWinSizeStep, small.adaptiveThreshWinSizeStep)
         self.assertGreater(large.cornerRefinementWinSize, small.cornerRefinementWinSize)
         self.assertEqual(large.errorCorrectionRate, 1.0)
+
+    def test_aruco_params_scale_smoothly_without_a_cliff(self):
+        base = marker_tracking.configure_aruco_params(scale=1.0)
+        just_above = marker_tracking.configure_aruco_params(scale=1.01)
+        self.assertLess(
+            just_above.adaptiveThreshWinSizeMax - base.adaptiveThreshWinSizeMax,
+            10,
+        )
+        self.assertGreater(
+            just_above.adaptiveThreshWinSizeMax, base.adaptiveThreshWinSizeMax
+        )
+        large = marker_tracking.configure_aruco_params(scale=4.0)
+        self.assertGreater(large.adaptiveThreshWinSizeMax, just_above.adaptiveThreshWinSizeMax)
 
     def test_processing_variants_scale_threshold_block(self):
         detector = marker_tracking.ArucoMarkerDetector()

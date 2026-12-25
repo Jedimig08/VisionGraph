@@ -21,7 +21,7 @@ import state_store
 DEFAULT_VIDEO_DIR = Path(__file__).resolve().parent / "videos"
 DOWNSCALED_DIR_NAME = ".downscaled"
 VARIANT_CODEC = "libx264"
-VARIANT_CRF = "0"
+VARIANT_CRF = "12"
 VIDEO_EXTENSIONS = (".avi", ".mp4", ".mov", ".mkv", ".m4v")
 MIN_WIDTH = 640
 MIN_HEIGHT = 480
@@ -327,7 +327,11 @@ def ensure_downscaled_variant(video, target_size, fit="crop", printer=print):
     ):
         return variant
 
-    variant.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        variant.parent.mkdir(parents=True, exist_ok=True)
+    except FileExistsError:
+        if not variant.parent.is_dir():
+            raise
     if printer is not None:
         printer(
             f"Creating downscaled variant {variant} "
@@ -340,6 +344,13 @@ def ensure_downscaled_variant(video, target_size, fit="crop", printer=print):
             "creating downscaled variants requires the 'av' package; "
             "install it with 'python -m pip install av'"
         ) from exc
+    temporary = variant.parent / f".{variant.name}.tmp.mp4"
+    temporary_timestamps = timestamps_path(temporary)
+    for path in (temporary, temporary_timestamps):
+        try:
+            path.unlink()
+        except OSError:
+            pass
     fps = float(probe["fps"])
     capture = cv2.VideoCapture(str(source_path))
     output = None
@@ -347,7 +358,7 @@ def ensure_downscaled_variant(video, target_size, fit="crop", printer=print):
     try:
         if not capture.isOpened():
             raise VideoFixtureError(f"cannot open video {source_path}")
-        output = av.open(str(variant), "w", format="mp4")
+        output = av.open(str(temporary), "w", format="mp4")
         stream = output.add_stream(
             VARIANT_CODEC, rate=fractions.Fraction(str(round(fps, 6)))
         )
@@ -376,16 +387,22 @@ def ensure_downscaled_variant(video, target_size, fit="crop", printer=print):
             times.append(max(timestamp, times[-1] if times else 0.0))
         for packet in stream.encode():
             output.mux(packet)
+        output.close()
+        output = None
+        if not times:
+            raise VideoFixtureError(f"video {source_path} contains no decodable frames")
+        save_timestamps(temporary, times)
+        os.replace(temporary, variant)
+        os.replace(temporary_timestamps, timestamps_path(variant))
+        return variant
+    except Exception:
+        for path in (temporary, temporary_timestamps):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        raise
     finally:
         if output is not None:
             output.close()
         capture.release()
-
-    if not times:
-        try:
-            variant.unlink()
-        except OSError:
-            pass
-        raise VideoFixtureError(f"video {source_path} contains no decodable frames")
-    save_timestamps(variant, times)
-    return variant

@@ -31,8 +31,8 @@ DEFAULT_MODES = tuple(name for name, _ in MODES)
 DEFAULT_MIN_COVERAGE = 0.8
 MEASURE_VIDEO_SECONDS = 8.0
 CALIBRATION_ESTIMATE_SECONDS = 60.0
-MAX_CALIBRATION_FRAMES = 120
 MAX_CALIBRATION_VIDEO_SECONDS = 15.0
+MAX_CALIBRATION_FRAME_SECONDS = 30.0
 
 
 class DetectionTestError(RuntimeError):
@@ -400,6 +400,10 @@ def run_case(
         video, target, fit=fit
     )
     wrapped = sources.VideoFileSource(replay)
+    source_fps = float(getattr(wrapped, "fps", 0.0) or 30.0)
+    calibration_frame_cap = max(
+        120, int(round(MAX_CALIBRATION_FRAME_SECONDS * source_fps))
+    )
     try:
         pipe = pipeline.VisionPipeline(
             marker_width,
@@ -450,7 +454,7 @@ def run_case(
                 if max_frames is not None and bootstrap_frames >= max_frames:
                     break
                 if (
-                    bootstrap_frames >= MAX_CALIBRATION_FRAMES
+                    bootstrap_frames >= calibration_frame_cap
                     or float(wrapped.time) - bootstrap_start_video
                     >= MAX_CALIBRATION_VIDEO_SECONDS
                 ):
@@ -533,7 +537,7 @@ def run_case(
                         bootstrap_frames=bootstrap_frames,
                     )
                 if measure_start_video is None and (
-                    live_frames >= MAX_CALIBRATION_FRAMES
+                    live_frames >= calibration_frame_cap
                     or float(wrapped.time) - live_start_video
                     >= MAX_CALIBRATION_VIDEO_SECONDS
                 ):

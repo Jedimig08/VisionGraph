@@ -189,13 +189,13 @@ def configure_aruco_params(cv2_module=cv2, scale=1.0):
         else aruco.DetectorParameters_create()
     )
     scale = max(1.0, float(scale))
+    # Maximum error correction is needed by the noisy corner marker 2 in the
+    # recorded footage; lower values fail to decode it at several resolutions.
     settings = {
         "adaptiveThreshWinSizeMin": _odd(max(3, 3 * scale)),
-        "adaptiveThreshWinSizeMax": (
-            41 if scale <= 1.0 else _odd(164 * scale)
-        ),
-        "adaptiveThreshWinSizeStep": (
-            10 if scale <= 1.0 else max(10, int(round(20 * scale)))
+        "adaptiveThreshWinSizeMax": _odd(41 * scale * scale),
+        "adaptiveThreshWinSizeStep": max(
+            10, int(round(10 * scale ** 1.5))
         ),
         "adaptiveThreshConstant": 5,
         "minMarkerPerimeterRate": 0.02,
@@ -203,9 +203,7 @@ def configure_aruco_params(cv2_module=cv2, scale=1.0):
         "polygonalApproxAccuracyRate": 0.03,
         "errorCorrectionRate": 1.0,
         "cornerRefinementMethod": aruco.CORNER_REFINE_SUBPIX,
-        "cornerRefinementWinSize": (
-            5 if scale <= 1.0 else _odd(5 * scale)
-        ),
+        "cornerRefinementWinSize": _odd(5 * scale),
         "cornerRefinementMaxIterations": 30,
         "cornerRefinementMinAccuracy": 0.1,
     }
@@ -846,11 +844,29 @@ class ArucoMarkerDetector:
                     by_id.setdefault(int(marker_id), []).append(
                         np.asarray(corners, dtype=np.float64).reshape(4, 2)
                     )
-            for index, (marker_id, prior, x, y, _crop) in enumerate(valid):
+            for index, (marker_id, prior, x, y, crop) in enumerate(valid):
                 refinement = {"success": False, "reason": "marker id not found", "corners": prior.copy()}
                 offset = np.asarray([x - index * slot_width, y], dtype=np.float64)
+                slot_left = index * slot_width
+                slot_right = slot_left + crop.shape[1]
+                best = None
                 for candidate in by_id.get(marker_id, ()):
+                    inside = (
+                        np.all(candidate[:, 0] >= slot_left - 2.0)
+                        and np.all(candidate[:, 0] <= slot_right + 2.0)
+                        and np.all(candidate[:, 1] >= -2.0)
+                        and np.all(candidate[:, 1] <= slot_height + 2.0)
+                    )
+                    if not inside:
+                        continue
                     corners = candidate + offset
+                    distance = float(
+                        np.linalg.norm(corners.mean(axis=0) - prior.mean(axis=0))
+                    )
+                    if best is None or distance < best[0]:
+                        best = (distance, corners)
+                if best is not None:
+                    corners = best[1]
                     area = abs(float(self.cv2.contourArea(corners.astype(np.float32))))
                     refinement = {"success": True, "reason": "", "corners": corners.copy()}
                     detections[marker_id] = corners.reshape(1, 4, 2).astype(np.float32)
@@ -868,7 +884,6 @@ class ArucoMarkerDetector:
                             "area_ok": True,
                         }
                     )
-                    break
                 debug["refinements"][marker_id] = refinement
                 if not refinement["success"]:
                     missing.append(marker_id)

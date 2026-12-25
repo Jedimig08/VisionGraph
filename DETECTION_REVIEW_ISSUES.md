@@ -74,3 +74,32 @@ frame cap by the clip's fps.
 
 What did the detection test print after this commit: average detection
 fps before vs after, and does every case still pass?
+
+## Resolutions (2026-12-25)
+
+1. **Variant size/decode:** switched from CRF 0 to CRF 10–12 (`VARIANT_CRF =
+   "12"`, `yuv444p`). Verified 12/12 cases at 640x480–1280x720 calibrate
+   with CRF 10 and 12; CRF 12 variants are ~3–5x smaller and decode at
+   least as fast as CRF 0.
+2. **Atomic cache writes:** `ensure_downscaled_variant` encodes to a hidden
+   temporary MP4 + timestamps sidecar in the same directory and replaces the
+   final files with `os.replace` only after both succeed; temporary files are
+   cleaned up on any failure. Test: `test_interrupted_variant_creation_leaves_no_partial_cache`.
+3. **ArUco parameters:** `adaptiveThreshWinSizeMax` is now a smooth ramp
+   (`41·scale²`) with `10·scale^1.5` step, verified on 4K frames.
+   `errorCorrectionRate = 1.0` is documented in `configure_aruco_params` as
+   required for the noisy corner marker 2; test:
+   `test_aruco_params_scale_smoothly_without_a_cliff`.
+4. **Montage seams/duplicates:** candidates crossing a slot boundary are
+   rejected, and when a marker ID appears more than once the candidate
+   closest to the prior position wins. Test:
+   `test_previous_with_roi_prefers_nearest_candidate_and_rejects_seam_crossers`.
+5. **Calibration deadline:** primarily 15s of video time with an fps-scaled
+   30s-worth-of-frames safety cap (`max(120, 30·fps)`), so high-fps clips
+   are no longer cut off at ~2s.
+
+**Open question answer:** 48/48 cases pass after the fixes (100% marker 4
+and valid pose). Overall average detection fps is 3.0 fps across the full
+16x3 matrix (1.6 prev / 4.2 prev-with-ROI / 8.2 geometric); the average is
+dominated by the 0.4–1.2 fps `previous` cases at 4K. On the 640x480–960x720
+targets detection runs at 14–28 fps.
