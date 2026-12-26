@@ -2,7 +2,7 @@
 
 import cv2
 
-import subpixel_refiner
+from vision.detection import subpixel as subpixel_refiner
 from vision.detection.aruco import (
     ArucoMarkerDetector,
     configure_aruco_params,

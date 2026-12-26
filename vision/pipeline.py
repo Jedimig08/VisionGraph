@@ -6,11 +6,22 @@ import time
 
 import numpy as np
 
-import marker_tracking
-import pose_estimator
-
-configure_aruco_params = marker_tracking.configure_aruco_params
-merge_marker_ids = marker_tracking.merge_marker_ids
+from vision.detection import subpixel as subpixel_refiner
+from vision.detection.aruco import (
+    ArucoMarkerDetector,
+    configure_aruco_params,
+    merge_marker_ids,
+)
+from vision.detection.geometric import (
+    _cluster_by_area,
+    detection_scale,
+    find_marker_squares,
+    select_geometric_candidates,
+)
+from vision.roi import RoiConfig, _box_for_points, carriage_prior_from_corner_priors
+from vision.tracking.calibration import CALIBRATION_CORNER_IDS, output_size_for_area
+from vision.tracking.pose import PoseEstimator, PoseEstimatorConfig
+from vision.tracking.tracker import MarkerTracker
 
 SENTINEL_ORDER = (0, 1, 3, 2)
 SENTINEL_ROTATION_FRAMES = 15
@@ -29,15 +40,15 @@ class Step:
 
 
 def make_tracker(output_size, calibration=None):
-    tracker = marker_tracking.MarkerTracker(output_size=output_size)
+    tracker = MarkerTracker(output_size=output_size)
     if calibration is not None:
         tracker.import_calibration(calibration)
     return tracker
 
 
 def make_pose_estimator(area_width, area_height, output_size):
-    return pose_estimator.PoseEstimator(
-        pose_estimator.PoseEstimatorConfig(
+    return PoseEstimator(
+        PoseEstimatorConfig(
             drawing_width_mm=area_width,
             drawing_height_mm=area_height,
             output_size=output_size,
@@ -100,16 +111,16 @@ class VisionPipeline:
     ):
         self.area_width = float(area_width)
         self.area_height = float(area_height)
-        self.output_size = marker_tracking.output_size_for_area(
+        self.output_size = output_size_for_area(
             self.area_width, self.area_height
         )
-        roi_config = marker_tracking.RoiConfig(
+        roi_config = RoiConfig(
             enabled=bool(roi_detection),
             previous_with_roi=bool(previous_with_roi),
             geometric_detection=bool(geometric_detection),
             marker_size_ratio=marker_size_ratio,
         )
-        self.detector = marker_tracking.ArucoMarkerDetector(roi_config=roi_config)
+        self.detector = ArucoMarkerDetector(roi_config=roi_config)
         self.tracker = make_tracker(self.output_size, calibration)
         self.pose = make_pose_estimator(
             self.area_width, self.area_height, self.output_size
@@ -174,8 +185,8 @@ class VisionPipeline:
                     "inner_median": 0.0,
                     "source": "aruco",
                 }
-        candidates = marker_tracking.find_marker_squares(frame)
-        assigned, reference_area, rejected = marker_tracking.select_geometric_candidates(
+        candidates = find_marker_squares(frame)
+        assigned, reference_area, rejected = select_geometric_candidates(
             candidates, frame.shape, self.marker_size_ratio
         )
         if seed_candidate is not None:
@@ -232,9 +243,9 @@ class VisionPipeline:
                 "corners": self.carriage_seed.copy(),
                 "reason": "ArUco carriage seed",
             }
-        scale = marker_tracking.detection_scale(frame.shape)
-        gray = marker_tracking.subpixel_refiner._to_grayscale(frame)
-        refiner_cfg = marker_tracking.subpixel_refiner.adaptive_config(
+        scale = detection_scale(frame.shape)
+        gray = subpixel_refiner._to_grayscale(frame)
+        refiner_cfg = subpixel_refiner.adaptive_config(
             frame.shape,
             search_radius_px=self.detector.roi_config.search_radius_px,
             max_corner_shift_px=self.detector.roi_config.max_corner_shift_px,
@@ -242,7 +253,7 @@ class VisionPipeline:
         for marker_id, candidate in assigned.items():
             marker_id = int(marker_id)
             approx = candidate["corners"]
-            box = marker_tracking._box_for_points(
+            box = _box_for_points(
                 approx,
                 (
                     self.detector.roi_config.carriage_box_px
@@ -253,7 +264,7 @@ class VisionPipeline:
                 frame.shape,
             )
             boxes[marker_id] = box
-            located = marker_tracking.subpixel_refiner.locate_square_in_box(
+            located = subpixel_refiner.locate_square_in_box(
                 gray, box, approx_corners=approx, config=refiner_cfg
             )
             refined = bool(located.success and located.corners is not None)
@@ -282,7 +293,7 @@ class VisionPipeline:
                     "inner_median": float(candidate.get("inner_median", 0.0)),
                 }
             elif success:
-                measured = marker_tracking.subpixel_refiner.confirm_black_white_marker(
+                measured = subpixel_refiner.confirm_black_white_marker(
                     gray, corners
                 )
                 success = bool(measured.confirmed)
@@ -332,7 +343,7 @@ class VisionPipeline:
         seed_ready = not self.geometric_detection or self.carriage_seed is not None
         if result.calibrated and seed_ready:
             priors = self._build_priors(result)
-            if set(marker_tracking.CALIBRATION_CORNER_IDS).issubset(priors):
+            if set(CALIBRATION_CORNER_IDS).issubset(priors):
                 self.bootstrap_priors = priors
                 self.bootstrap_ready = True
             else:
@@ -353,7 +364,7 @@ class VisionPipeline:
                 else:
                     status = "ROI priors ready; waiting for ArUco carriage seed"
             elif 4 not in self.priors:
-                seeded = marker_tracking.carriage_prior_from_corner_priors(
+                seeded = carriage_prior_from_corner_priors(
                     self.priors, self.detector.roi_config.carriage_box_px
                 )
                 if seeded is not None:
@@ -364,14 +375,14 @@ class VisionPipeline:
         return self.priors
 
     def debug_full_frame(self, frame):
-        candidates = marker_tracking.find_marker_squares(frame)
-        assigned, reference_area, _rejected = marker_tracking.select_geometric_candidates(
+        candidates = find_marker_squares(frame)
+        assigned, reference_area, _rejected = select_geometric_candidates(
             candidates, frame.shape, self.marker_size_ratio
         )
         if assigned:
             selected = list(assigned.values())
         else:
-            selected = marker_tracking._cluster_by_area(candidates)
+            selected = _cluster_by_area(candidates)
         entries, _ = _roi_debug_candidates(candidates, selected, assigned)
         self.roi_debug = {
             "mode": "full",

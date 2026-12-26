@@ -1,7 +1,7 @@
 """Estimate the carriage pose from calibrated marker ID 4 detections.
 
 This is the vision side of the polargraph pipeline.  It consumes the existing
-:class:`marker_tracking.MarkerTracker` result, applies the calibration
+:class:`vision.tracking.tracker.MarkerTracker` result, applies the calibration
 homography to marker 4's live corners, and reports the carriage centre and
 horizontal inclination in drawing-area millimetres and degrees.
 
@@ -20,7 +20,7 @@ import time
 
 import numpy as np
 
-import subpixel_refiner
+from vision.detection import subpixel as subpixel_refiner
 from vision import roi as _roi
 
 DEFAULT_MARKER_ID = 4

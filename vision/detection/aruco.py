@@ -3,7 +3,7 @@
 import cv2
 import numpy as np
 
-import subpixel_refiner
+from vision.detection import subpixel as subpixel_refiner
 from vision.detection.geometric import (
     DetectionConfig,
     _candidate_area,

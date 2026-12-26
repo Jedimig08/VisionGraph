@@ -24,11 +24,16 @@ not implemented yet.
 
 One codebase runs on both the PC and the phone. `visiongraph.py` is the single
 entrypoint: `--sink render` opens the PC window, `--sink json` writes the pose
-state file read by the phone viewer. The pipeline, camera source, overlay, and
-state schema (`pipeline.py`, `sources.py`, `overlay.py`, `snapshot.py`) are
-shared. Platform extras live in `window_sink.py` (PC) and `termux_web.py`,
-`web/`, and `termux/` (phone). Discovery uses mDNS when `zeroconf` is installed
-and otherwise falls back to `--hub-url` (PC) or `127.0.0.1` (phone).
+state file read by the phone viewer. The computer-vision implementation lives
+in the `vision/` package: `vision/detection/` (ArUco, geometric, and subpixel
+detection), `vision/tracking/` (calibration, tracking, and pose),
+`vision/roi.py`, and `vision/pipeline.py`. Camera sources, overlay, and state
+schema (`sources.py`, `overlay.py`, `snapshot.py`) are shared. Top-level
+`marker_tracking.py`, `pipeline.py`, `pose_estimator.py`, and
+`subpixel_refiner.py` are compatibility shims for older scripts and tests.
+Platform extras live in `window_sink.py` (PC) and `termux_web.py`, `web/`, and
+`termux/` (phone). Discovery uses mDNS when `zeroconf` is installed and
+otherwise falls back to `--hub-url` (PC) or `127.0.0.1` (phone).
 
 ## Concept
 

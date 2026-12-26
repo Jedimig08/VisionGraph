@@ -1,1 +1,1 @@
-"""Marker tracking, surface calibration, and carriage pose estimation."""
+"""Marker tracking, calibration, and pose estimation."""

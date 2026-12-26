@@ -6,7 +6,7 @@ import math
 import cv2
 import numpy as np
 
-import subpixel_refiner
+from vision.detection import subpixel as subpixel_refiner
 
 BASE_DETECTION_EDGE = 960
 
