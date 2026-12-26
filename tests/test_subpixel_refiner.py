@@ -6,8 +6,8 @@ from unittest import mock
 import cv2
 import numpy as np
 
-from vision.detection import subpixel as subpixel_refiner
-from vision.tracking import pose as pose_estimator
+import pose_estimator
+import subpixel_refiner
 
 
 def rotated_square(center=(0.0, 0.0), half_size=20.0, angle_degrees=0.0):

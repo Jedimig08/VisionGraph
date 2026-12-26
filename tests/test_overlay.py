@@ -6,9 +6,9 @@ import cv2
 import numpy as np
 
 import limit_area
+import marker_tracking
 import overlay
-from vision import pipeline
-from vision.detection import aruco
+import pipeline
 
 
 class MarkerIdMergeTests(unittest.TestCase):
@@ -16,7 +16,7 @@ class MarkerIdMergeTests(unittest.TestCase):
         base_ids = np.array([[3], [8]], dtype=np.int32)
         additional_ids = np.array([13], dtype=np.int64)
 
-        merged = aruco.merge_marker_ids(base_ids, additional_ids)
+        merged = marker_tracking.merge_marker_ids(base_ids, additional_ids)
 
         self.assertEqual(merged.shape, (3, 1))
         self.assertEqual(merged.dtype, np.int32)
