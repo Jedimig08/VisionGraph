@@ -216,15 +216,17 @@ checks for black frames, and writes a JSON report to
 
 Run the functional detection checks over every clip in the folder, every
 eligible resolution (`>=640x480` and no larger than the recording), and all
-three detection modes. The marker area comes from each clip's sidecar by
+three detection modes. `--fit pad` is the default, preserving the source
+aspect ratio with black borders so corner markers are not cut off. The marker
+area comes from each clip's sidecar by
 default; `--marker-area` overrides it for every clip:
 
 ```
 python video_detection_test.py [--marker-area 600x400] [--modes previous previous-with-ROI geometric] \
-  [--measure-video-seconds 8]
+  [--fit pad|crop|stretch] [--measure-video-seconds 5]
 ```
 
-Each case stops after an 8 second video-time measurement window once calibration
+Each case stops after a 5 second video-time measurement window once calibration
 is active (or after ROI bootstrap). Progress redraws live in a terminal and is
 flushed every few seconds when output is piped. The checks exit non-zero if
 calibration is not reached and confirmed, if the clip ends before the window
@@ -250,7 +252,7 @@ For performance, add `--video` to `benchmark.py`:
 
 ```
 python benchmark.py --video [--marker-area 210x297] \
-  [--video-dir videos] [--camera-id 2] [--fit crop|stretch] [--measure-video-seconds 10]
+  [--video-dir videos] [--camera-id 2] [--fit crop|pad|stretch] [--measure-video-seconds 10]
 ```
 
 It scans the folder (an absent or empty folder exits with an error), runs every
@@ -262,7 +264,7 @@ timestamps advance deterministically with the video frame clock. `--fit crop`
 stretch` resizes without cropping; `--fit pad` preserves the source aspect ratio
 and pads the remaining border with black so no corner markers are cut off.
 `visiongraph.py --source video --video PATH
-[--res WxH] [--fit crop|stretch]` replays a single clip using its sidecar marker
+[--res WxH] [--fit crop|pad|stretch]` replays a single clip using its sidecar marker
 area unless `--marker-area` is supplied.
 
 ## Remote Server Runs
