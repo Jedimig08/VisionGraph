@@ -1,5 +1,24 @@
 # VisionGraph
-A low-cost camera-feedback polargraph controlled by a phone and ESP32.
+
+Computer-vision tracking for a low-cost camera-feedback polargraph: a phone
+provides the camera stream through [CommandHub](https://github.com/Jedimig08/CommandHub),
+OpenCV/ArUco detection estimates the carriage pose, and an ESP32 is the planned
+motor controller.
+
+Highlights:
+
+- ArUco marker tracking with calibration, homography, motion gating, and
+  short-term coasting through brief dropouts.
+- Resolution-adaptive detection and ROI optimisation, benchmarked with cached
+  downscaled video variants and real per-frame timestamps.
+- Live H.264 WebSocket input with MJPEG fallback, plus a phone/Termux viewer.
+- Safety design for future motor control: movement as a short-lived,
+  constantly renewed lease where silence means stop
+  ([FUTURE_ESP_IMPROVEMENT.md](FUTURE_ESP_IMPROVEMENT.md)).
+
+Status: early development. Detection and pose estimation work in recorded
+and live-stream tests; polargraph kinematics and autonomous motor control are
+not implemented yet.
 
 ## Layout
 
@@ -43,7 +62,7 @@ PC window:
 
 ```
 python visiongraph.py --sink render \
-  --hub-url http://192.168.1.67:8080 --camera-id 2 --res 640x480 --fps 2 \
+  --hub-url http://<phone-ip>:8080 --camera-id 2 --res 640x480 --fps 2 \
   --marker-area 600x400 --limit-scale 2 --warning-scale 1.8
 ```
 
@@ -146,7 +165,7 @@ loop. `record_video.py` records a CommandHub camera over H.264 by default
 ```
 python record_video.py --camera-id 2 --marker-area 600x400 \
   [--source h264|mjpeg] [--bitrate 8000000] \
-  [--hub-url http://192.168.1.67:8080] [--seconds 30] [--fps 30] [--res 1280x720]
+  [--hub-url http://<phone-ip>:8080] [--seconds 30] [--fps 30] [--res 1280x720]
 ```
 
 For each clip it writes a JSON sidecar listing the recorded marker area, stream

@@ -106,3 +106,80 @@ run on cached variants geometric averages 50.8 fps (prev 6.9, prev-with-ROI
 19.0), exceeding the camera's 27.19 fps up to 4000x1800. The 3-worker matrix
 averages (1.5 prev / 4.2 prev-with-ROI / 10.9 geometric, overall 3.1 fps) are
 depressed by CPU oversubscription — OpenCV uses 4 threads per worker.
+
+## New review issues (2026-12-26)
+
+Review of the changes after the resolutions above: shared grayscale and
+cached warp masks (`672d81c`), updated fps documentation (`8b14894`),
+rotating sentinel corner (`7361199`), and the planned marker-4 padded-ROI
+refinement (`6b5e6d5`). Worst first.
+
+### 1. Sentinel check is too forgiving
+
+One calibration corner is checked every 15 frames, so a full cycle is 60
+frames. The movement threshold is 2% of the frame diagonal — roughly 88
+pixels at 4K. The board can move a lot, or rotate around the sentinel
+corner, while pose keeps using stale calibration. At low frame rates the
+full cycle also takes seconds of wall-clock time.
+
+Fix idea: smaller threshold (scaled to marker size, not frame diagonal),
+shorter rotation, and a full check when any checked corner is missing or
+moves at all beyond noise.
+
+### 2. Variant cache can go stale
+
+The cache key is filename + resolution + fit + modification time. It does
+not include CRF/codec/resize version, so changing `VARIANT_CRF` does not
+regenerate existing variants. Two source clips with the same stem but
+different extensions also collide on the same variant path. A source
+replaced with an older modification time is treated as unchanged.
+
+Fix idea: include codec settings and a cache-format version in the variant
+filename or a metadata sidecar, and hash or size-check the source.
+
+### 3. Parallel variant creation can race
+
+Temporary files have fixed names (`.<variant>.tmp.mp4`). Multiple workers
+creating the same variant at once can delete or overwrite each other's
+temporary files.
+
+Fix idea: unique temporary names per process, or a lock file per variant.
+
+### 4. Two-file cache replace is not atomic as a pair
+
+The variant video and timestamps sidecar are replaced one after the other.
+A crash between them leaves a mismatched pair that the mtime check may
+accept.
+
+Fix idea: write both to a fresh directory and swap, or validate that the
+timestamps count matches the video frame count before trusting the cache.
+
+### 5. ArUco settings are tuned to the recorded footage
+
+`errorCorrectionRate = 1.0` helps noisy marker 2 but increases false-ID
+risk elsewhere. The adaptive-threshold window at 4K is about 713 px
+(`41 * scale^2`), verified on the current clips, not generally.
+
+Fix idea: keep the settings, but document the false-ID risk and test on
+different footage/lighting before relying on them live.
+
+### 6. Benchmarks may overstate live performance
+
+Cached CRF-12 replay is not live camera/network input, and 48/48 passing
+is one scene/clip family. Geometric at 50.8 fps single-process is real
+for that test, but not yet proof for live use. The 3-worker numbers are
+depressed by CPU oversubscription (OpenCV threads per worker), so
+single-process numbers are the ones to trust.
+
+### 7. Complexity is growing
+
+`marker_tracking.py` is about 62k characters with several modes and
+optimisation layers. Each optimisation (montage, shared grayscale,
+sentinel, planned padded-ROI refinement) needs its own validation, or
+bugs hide between modes.
+
+### Suggested fix order
+
+1. Sentinel threshold/cycle.
+2. Variant cache key and temp-name races.
+3. Live-input benchmark before trusting replay fps.
