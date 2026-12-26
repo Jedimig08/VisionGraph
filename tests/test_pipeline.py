@@ -4,7 +4,7 @@ from unittest import mock
 
 import numpy as np
 
-import pipeline
+from vision import pipeline
 
 
 class VisionPipelineTests(unittest.TestCase):
@@ -149,7 +149,7 @@ class VisionPipelineTests(unittest.TestCase):
             mock.patch.object(pipe.detector, "detect_seed_carriage", return_value=None),
             mock.patch.object(pipe.detector, "_detect_aruco", return_value=([], None, 0)),
             mock.patch.object(
-                pipeline.marker_tracking, "find_marker_squares", return_value=[]
+                pipeline, "find_marker_squares", return_value=[]
             ),
             mock.patch.object(pipe.tracker, "update", return_value=result),
             mock.patch.object(pipe.pose, "update", return_value="pose-estimate"),
@@ -177,7 +177,7 @@ class VisionPipelineTests(unittest.TestCase):
         result.live_corners = {i: c for i, c in zip([0, 1, 3, 2, 4], aruco_corners)}
         with (
             mock.patch.object(pipe.detector, "_detect_aruco", return_value=(aruco_corners, aruco_ids, 0)),
-            mock.patch.object(pipeline.marker_tracking, "find_marker_squares", return_value=[]),
+            mock.patch.object(pipeline, "find_marker_squares", return_value=[]),
             mock.patch.object(pipe.tracker, "update", return_value=result),
             mock.patch.object(pipe.pose, "update", return_value="pose-estimate"),
         ):
@@ -207,7 +207,7 @@ class VisionPipelineTests(unittest.TestCase):
                 pipe.detector, "detect_seed_carriage", return_value=carriage_seed
             ),
             mock.patch.object(
-                pipeline.marker_tracking, "find_marker_squares", return_value=[]
+                pipeline, "find_marker_squares", return_value=[]
             ),
             mock.patch.object(pipe.tracker, "update", return_value=result),
             mock.patch.object(pipe.pose, "update", return_value="pose-estimate"),
@@ -304,10 +304,10 @@ class VisionPipelineTests(unittest.TestCase):
         }
         with (
             mock.patch.object(
-                pipeline.marker_tracking, "find_marker_squares", return_value=[candidate]
+                pipeline, "find_marker_squares", return_value=[candidate]
             ),
             mock.patch.object(
-                pipeline.marker_tracking, "_cluster_by_area", side_effect=lambda items: items
+                pipeline, "_cluster_by_area", side_effect=lambda items: items
             ),
         ):
             debug = pipe.debug_full_frame(frame)
@@ -332,15 +332,15 @@ class VisionPipelineTests(unittest.TestCase):
                 pipe.detector, "_detect_aruco", return_value=([corners], ids, 0)
             ),
             mock.patch.object(
-                pipeline.marker_tracking, "find_marker_squares", return_value=[]
+                pipeline, "find_marker_squares", return_value=[]
             ),
             mock.patch.object(
-                pipeline.marker_tracking,
+                pipeline,
                 "select_geometric_candidates",
                 return_value=({}, 0.0, []),
             ),
             mock.patch.object(
-                pipeline.marker_tracking.subpixel_refiner,
+                pipeline.subpixel_refiner,
                 "locate_square_in_box",
                 return_value=failure,
             ),
