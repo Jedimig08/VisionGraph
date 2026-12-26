@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_FONTDIR", "/usr/share/fonts")
 import cv2
 
 import overlay
-import pipeline as pipeline_module
+from vision import pipeline as pipeline_module
 
 
 class WindowSink:

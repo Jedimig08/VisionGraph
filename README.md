@@ -28,9 +28,10 @@ state file read by the phone viewer. The computer-vision implementation lives
 in the `vision/` package: `vision/detection/` (ArUco, geometric, and subpixel
 detection), `vision/tracking/` (calibration, tracking, and pose),
 `vision/roi.py`, and `vision/pipeline.py`. Camera sources, overlay, and state
-schema (`sources.py`, `overlay.py`, `snapshot.py`) are shared. Top-level
-`marker_tracking.py`, `pipeline.py`, `pose_estimator.py`, and
-`subpixel_refiner.py` are compatibility shims for older scripts and tests.
+schema (`sources.py`, `overlay.py`, `snapshot.py`) are shared. New code should
+import from `vision.*`; top-level `marker_tracking.py`, `pipeline.py`,
+`pose_estimator.py`, and `subpixel_refiner.py` remain only as compatibility
+shims for older external scripts (verified by `tests/test_vision_package.py`).
 Platform extras live in `window_sink.py` (PC) and `termux_web.py`, `web/`, and
 `termux/` (phone). Discovery uses mDNS when `zeroconf` is installed and
 otherwise falls back to `--hub-url` (PC) or `127.0.0.1` (phone).

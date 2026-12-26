@@ -7,5 +7,6 @@ Subpackages:
 - ``vision.roi``: region-of-interest helpers.
 
 Top-level ``marker_tracking``, ``pipeline``, ``pose_estimator``, and
-``subpixel_refiner`` modules remain as compatibility shims for older scripts.
+``subpixel_refiner`` modules remain as compatibility shims for older external
+scripts; new code should import from ``vision.*``.
 """

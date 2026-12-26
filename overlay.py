@@ -5,12 +5,10 @@ import time
 import cv2
 import numpy as np
 
-import marker_tracking
+from vision.detection.aruco import configure_aruco_params, merge_marker_ids
+from vision.tracking.calibration import MINIMUM_OBSERVATIONS
 
 PREDICTED_DISPLAY_SECONDS = 0.3
-
-configure_aruco_params = marker_tracking.configure_aruco_params
-merge_marker_ids = marker_tracking.merge_marker_ids
 
 
 def limit_rect_pixels(marker_area, working_area, output_size):
@@ -140,7 +138,7 @@ def draw_tracking_status(
             else "Calibration observations: "
             + " ".join(
                 f"{marker_id}:{result.calibration_observations[marker_id]}/"
-                f"{marker_tracking.MINIMUM_OBSERVATIONS}"
+                f"{MINIMUM_OBSERVATIONS}"
                 for marker_id in sorted(result.calibration_observations)
             )
         ),

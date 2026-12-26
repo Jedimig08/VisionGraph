@@ -17,10 +17,9 @@ import time
 from dataclasses import dataclass
 
 import argv_config
-import marker_tracking
-import pipeline
 import sources
 import video_fixtures
+from vision import pipeline
 
 MODES = (
     ("previous", ()),
@@ -353,7 +352,7 @@ def _mode_kwargs(mode):
 def _instrument_live(pipe, target):
     counts = {"full_scan": 0, "aruco": 0, "aruco_full": 0}
     target_width, target_height = int(target[0]), int(target[1])
-    original_find = marker_tracking.find_marker_squares
+    original_find = pipeline.find_marker_squares
 
     def counted_find(*args, **kwargs):
         counts["full_scan"] += 1
@@ -373,13 +372,13 @@ def _instrument_live(pipe, target):
             counts["aruco_full"] += 1
         return original_aruco(frame, *args, **kwargs)
 
-    marker_tracking.find_marker_squares = counted_find
+    pipeline.find_marker_squares = counted_find
     pipe.detector._detect_aruco = counted_aruco
     return counts, original_find, original_aruco
 
 
 def _restore_live(pipe, original_find, original_aruco):
-    marker_tracking.find_marker_squares = original_find
+    pipeline.find_marker_squares = original_find
     pipe.detector._detect_aruco = original_aruco
 
 

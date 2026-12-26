@@ -37,10 +37,10 @@ import argv_config
 import camera_select
 import discovery
 import overlay
-import pipeline
 import setup_config
 import sources
 import video_fixtures
+from vision import pipeline
 
 
 FPS_WINDOW_SECONDS = 3.0

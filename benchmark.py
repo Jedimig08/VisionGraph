@@ -27,13 +27,14 @@ from pathlib import Path
 import argv_config
 import camera_select
 import discovery
-import marker_tracking
-import pipeline
-import pose_estimator
 import setup_config
 import sources
 import video_fixtures
 import visiongraph
+from vision import pipeline
+from vision.detection.aruco import ArucoMarkerDetector
+from vision.tracking.pose import PoseEstimator
+from vision.tracking.tracker import MarkerTracker
 
 MEASURE_SECONDS = 10.0
 MEASURE_VIDEO_SECONDS = 10.0
@@ -982,22 +983,22 @@ def install_instrumentation(recorder):
         lambda original, *a, **k: recorder.finish_bootstrap_call(original, *a, **k),
     )
     patch(
-        marker_tracking.ArucoMarkerDetector,
+        ArucoMarkerDetector,
         "detect",
         lambda original, *a, **k: recorder.detect_call(original, *a, **k),
     )
     patch(
-        marker_tracking.ArucoMarkerDetector,
+        ArucoMarkerDetector,
         "_detect_aruco",
         lambda original, *a, **k: recorder.aruco_call(original, *a, **k),
     )
     patch(
-        marker_tracking.MarkerTracker,
+        MarkerTracker,
         "update",
         lambda original, *a, **k: recorder.tracker_call(original, *a, **k),
     )
     patch(
-        pose_estimator.PoseEstimator,
+        PoseEstimator,
         "update",
         lambda original, *a, **k: recorder.pose_call(original, *a, **k),
     )
