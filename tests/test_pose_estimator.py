@@ -5,7 +5,7 @@ from unittest import mock
 
 import numpy as np
 
-import pose_estimator
+from vision.tracking import pose as pose_estimator
 
 
 def rotated_square(center=(0.0, 0.0), half_size=20.0, angle_degrees=0.0):
