@@ -133,7 +133,7 @@ class ParserAndModeTests(unittest.TestCase):
 
     def test_measure_video_seconds_default_and_validation(self):
         args = video_detection_test.build_parser().parse_args([])
-        self.assertEqual(args.measure_video_seconds, 8.0)
+        self.assertEqual(args.measure_video_seconds, 5.0)
         self.assertEqual(
             video_detection_test._validate_measure_seconds("2.5"), 2.5
         )
@@ -305,7 +305,7 @@ class RunCaseTests(unittest.TestCase):
                     measure_seconds=0.2,
                 )
             downscale.assert_not_called()
-            variant = video_fixtures.variant_path(video, (32, 24), "crop")
+            variant = video_fixtures.variant_path(video, (32, 24))
             self.assertTrue(variant.is_file())
             self.assertTrue(video_fixtures.load_timestamps(variant))
             self.assertTrue(row["passed"], row["reasons"])
@@ -424,6 +424,11 @@ class RunCaseTests(unittest.TestCase):
             "calibration not reached during bootstrap",
             row["reasons"],
         )
+        self.assertNotIn("no live frames were processed", row["reasons"])
+        self.assertFalse(
+            any("during live frames" in reason for reason in row["reasons"]),
+            row["reasons"],
+        )
 
     def test_calibration_deadline_stops_long_uncalibrated_clip(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -451,6 +456,28 @@ class RunCaseTests(unittest.TestCase):
             any("stopped after" in reason for reason in row["reasons"]),
             row["reasons"],
         )
+
+    def test_calibration_frame_cap_scales_with_high_fps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            video = Path(directory) / "clip.avi"
+            write_clip(video, fps=60.0, frames=2000)
+            with mock.patch.object(
+                video_detection_test, "MAX_CALIBRATION_VIDEO_SECONDS", 1000.0
+            ), mock.patch.object(
+                video_detection_test.pipeline,
+                "VisionPipeline",
+                new=NeverCalibratedPipeline,
+            ):
+                row = video_detection_test.run_case(
+                    video,
+                    (64, 48),
+                    "previous",
+                    (600.0, 400.0),
+                    measure_seconds=8.0,
+                )
+        self.assertFalse(row["passed"])
+        self.assertEqual(row["stop_reason"], "calibration deadline")
+        self.assertEqual(row["live_frames"], 1800)
 
     def test_roi_bootstrap_deadline_stops_long_uncalibrated_clip(self):
         with tempfile.TemporaryDirectory() as directory:

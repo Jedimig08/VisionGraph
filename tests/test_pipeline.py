@@ -349,6 +349,39 @@ class VisionPipelineTests(unittest.TestCase):
         self.assertIn(0, pipe.roi_debug["confirmations"])
         self.assertTrue(pipe.roi_debug["confirmations"][0]["confirmed"])
 
+    def test_stale_roi_priors_expire_after_repeated_misses(self):
+        pipe = pipeline.VisionPipeline(
+            600, 400, roi_detection=True, geometric_detection=True
+        )
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        priors = {
+            marker_id: np.full((4, 2), float(marker_id), dtype=np.float64)
+            for marker_id in range(5)
+        }
+        pipe.priors = dict(priors)
+        pipe.detector = mock.Mock()
+        pipe.detector.detect.return_value = ([], None, 0)
+        pipe.detector.last_roi_debug = None
+        pipe.tracker.calibration_sources = {
+            marker_id: np.asarray([100.0, 100.0]) for marker_id in range(4)
+        }
+        with mock.patch.object(
+            pipe.tracker,
+            "update",
+            return_value=SimpleNamespace(
+                calibrated=True, live_corners={4: priors[4]}
+            ),
+        ):
+            for _ in range(pipeline.PRIOR_MISS_LIMIT - 1):
+                pipe.step(frame, now=1.0)
+                self.assertEqual(set(pipe.priors), set(priors))
+            pipe.step(frame, now=1.0)
+
+        self.assertEqual(set(pipe.priors), {4})
+        self.assertEqual(
+            pipe._full_check_remaining, pipeline.SENTINEL_FULL_CHECK_FRAMES
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

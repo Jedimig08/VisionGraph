@@ -1,5 +1,5 @@
 numpy
 opencv-contrib-python
 zeroconf
-av
+av>=10
 websockets

@@ -1,6 +1,7 @@
 import math
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -346,6 +347,133 @@ class OrderCornersByPositionTests(unittest.TestCase):
         np.testing.assert_allclose(ordered[1], corners[1], atol=1e-6)
         np.testing.assert_allclose(ordered[2], corners[2], atol=1e-6)
         np.testing.assert_allclose(ordered[3], corners[3], atol=1e-6)
+
+
+class RoiPoseRefinementTests(unittest.TestCase):
+    def test_padded_crop_refinement_matches_full_frame_across_resolutions(self):
+        config = subpixel_refiner.SubpixelRefinerConfig()
+        margin = config.search_radius_px + config.max_corner_shift_px + 4.0
+        cases = (
+            ((480, 640), 8),
+            ((720, 1280), 4),
+            ((1080, 1920), 2),
+            ((1800, 4000), 2),
+        )
+        for shape, supersample in cases:
+            height, width = shape
+            center = (width * 0.5 + 0.37, height * 0.5 - 0.29)
+            half_size = max(24.0, min(shape) * 0.06)
+            truth = rotated_square(center, half_size, 7.3)
+            frame = cv2.GaussianBlur(
+                render_filled_square(shape, center, half_size, 7.3, supersample),
+                (3, 3),
+                0,
+            )
+            initial = truth + np.asarray(
+                [[0.6, -0.4], [-0.7, 0.5], [0.4, 0.7], [-0.5, -0.6]]
+            )
+            box = (
+                int(math.floor(truth[:, 0].min() - margin)),
+                int(math.floor(truth[:, 1].min() - margin)),
+                int(math.ceil(truth[:, 0].max() + margin))
+                - int(math.floor(truth[:, 0].min() - margin)),
+                int(math.ceil(truth[:, 1].max() + margin))
+                - int(math.floor(truth[:, 1].min() - margin)),
+            )
+            full = subpixel_refiner.refine_marker_corners(frame, initial, config)
+            cropped = subpixel_refiner.refine_marker_corners_in_box(
+                frame, initial, box, config
+            )
+            self.assertTrue(full.success, f"{shape}: {full.reason}")
+            self.assertTrue(cropped.success, f"{shape}: {cropped.reason}")
+            np.testing.assert_allclose(cropped.corners, full.corners, atol=0.15)
+            self.assertAlmostEqual(cropped.rms_error_px, full.rms_error_px, delta=0.03)
+            self.assertEqual(len(cropped.edge_rms_px), len(full.edge_rms_px))
+
+    def test_pose_estimator_refines_inside_padded_roi_and_matches_full_frame(self):
+        center = (320.37, 239.71)
+        half_size = 55.2
+        angle = 7.3
+        truth = rotated_square(center, half_size, angle)
+        initial = truth + np.asarray(
+            [[0.6, -0.4], [-0.7, 0.5], [0.4, 0.7], [-0.5, -0.6]]
+        )
+        frame = render_filled_square((480, 640), center, half_size, angle)
+        expected = subpixel_refiner.refine_marker_corners(frame, initial)
+        self.assertTrue(expected.success, expected.reason)
+
+        from tests.test_pose_estimator import tracker_result
+
+        estimator = pose_estimator.PoseEstimator(
+            pose_estimator.PoseEstimatorConfig(
+                drawing_width_mm=600,
+                drawing_height_mm=400,
+                output_size=(1001, 501),
+            )
+        )
+        with mock.patch.object(
+            subpixel_refiner,
+            "_to_grayscale",
+            wraps=subpixel_refiner._to_grayscale,
+        ) as grayscale, mock.patch.object(
+            subpixel_refiner,
+            "refine_marker_corners_in_box",
+            wraps=subpixel_refiner.refine_marker_corners_in_box,
+        ) as roi_refine:
+            estimate = estimator.update(tracker_result(initial), frame=frame, now=1.0)
+
+        self.assertTrue(estimate.valid)
+        self.assertTrue(estimate.refined)
+        self.assertEqual(roi_refine.call_count, 1)
+        self.assertEqual(grayscale.call_count, 1)
+        self.assertLess(grayscale.call_args.args[0].shape[0], frame.shape[0])
+        self.assertLess(grayscale.call_args.args[0].shape[1], frame.shape[1])
+        np.testing.assert_allclose(estimate.corners_px, expected.corners, atol=0.35)
+        self.assertAlmostEqual(estimate.fit_error_px, expected.rms_error_px, delta=0.1)
+        self.assertAlmostEqual(estimate.angle_deg, angle, delta=0.3)
+
+    def test_pose_estimator_falls_back_to_full_frame_near_border(self):
+        center = (12.0, 12.0)
+        truth = rotated_square(center, 8.0, 0.0)
+        frame = render_filled_square((100, 100), center, 8.0, 0.0)
+
+        from tests.test_pose_estimator import tracker_result
+
+        estimator = pose_estimator.PoseEstimator(
+            pose_estimator.PoseEstimatorConfig(
+                drawing_width_mm=600,
+                drawing_height_mm=400,
+                output_size=(1001, 501),
+            )
+        )
+        with mock.patch.object(
+            pose_estimator.subpixel_refiner,
+            "refine_marker_corners",
+            wraps=subpixel_refiner.refine_marker_corners,
+        ) as full_refine, mock.patch.object(
+            pose_estimator.subpixel_refiner,
+            "refine_marker_corners_in_box",
+            side_effect=AssertionError("border ROI must not be used"),
+        ):
+            estimator.update(tracker_result(truth), frame=frame, now=1.0)
+        self.assertEqual(full_refine.call_count, 1)
+
+    def test_padded_crop_rejects_invalid_box_and_outside_corners(self):
+        corners = rotated_square((50.0, 50.0), 20.0, 0.0)
+        frame = render_filled_square((100, 100), (50.0, 50.0), 20.0, 0.0)
+        config = subpixel_refiner.SubpixelRefinerConfig()
+
+        outside = subpixel_refiner.refine_marker_corners_in_box(
+            frame, corners, (35, 35, 20, 20), config
+        )
+        self.assertFalse(outside.success)
+        self.assertEqual(outside.reason, "marker outside refinement ROI")
+
+        invalid = subpixel_refiner.refine_marker_corners_in_box(
+            frame, corners, (-1, 10, 80, 80), config
+        )
+        self.assertFalse(invalid.success)
+        self.assertEqual(invalid.reason, "invalid refinement ROI")
 
 
 if __name__ == "__main__":

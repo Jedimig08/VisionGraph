@@ -11,6 +11,7 @@ import fractions
 import json
 import math
 import os
+import tempfile
 from pathlib import Path
 
 import cv2
@@ -255,7 +256,7 @@ def _crop_box(source_size, target_size):
     return 0, y, source_width, crop_height
 
 
-def resize_frame(frame, target_size, fit="crop"):
+def resize_frame(frame, target_size, fit="pad"):
     """Return ``frame`` at ``target_size`` using the requested fit policy."""
     if fit not in FIT_MODES:
         raise ValueError(f"fit must be one of {', '.join(FIT_MODES)}")
@@ -297,7 +298,7 @@ def resize_frame(frame, target_size, fit="crop"):
     )
 
 
-def variant_path(video, target_size, fit="crop"):
+def variant_path(video, target_size, fit="pad"):
     if fit not in FIT_MODES:
         raise ValueError(f"fit must be one of {', '.join(FIT_MODES)}")
     width, height = parse_resolution(target_size)
@@ -305,7 +306,7 @@ def variant_path(video, target_size, fit="crop"):
     return Path(video).parent / DOWNSCALED_DIR_NAME / f"{stem}.mp4"
 
 
-def ensure_downscaled_variant(video, target_size, fit="crop", printer=print):
+def ensure_downscaled_variant(video, target_size, fit="pad", printer=print):
     """Return a cached downscaled video at ``target_size``, creating it once.
 
     Native-resolution targets replay the original clip.  Variants carry a
@@ -320,10 +321,12 @@ def ensure_downscaled_variant(video, target_size, fit="crop", printer=print):
     if target == probe["resolution"]:
         return source_path
     variant = variant_path(source_path, target, fit=fit)
+    timestamps = load_timestamps(variant)
     if (
         variant.is_file()
-        and load_timestamps(variant)
+        and timestamps
         and variant.stat().st_mtime_ns >= source_path.stat().st_mtime_ns
+        and len(timestamps) == probe_video(variant)["frame_count"]
     ):
         return variant
 
@@ -344,13 +347,12 @@ def ensure_downscaled_variant(video, target_size, fit="crop", printer=print):
             "creating downscaled variants requires the 'av' package; "
             "install it with 'python -m pip install av'"
         ) from exc
-    temporary = variant.parent / f".{variant.name}.tmp.mp4"
+    handle, temporary_name = tempfile.mkstemp(
+        prefix=f".{variant.stem}.", suffix=".tmp.mp4", dir=variant.parent
+    )
+    os.close(handle)
+    temporary = Path(temporary_name)
     temporary_timestamps = timestamps_path(temporary)
-    for path in (temporary, temporary_timestamps):
-        try:
-            path.unlink()
-        except OSError:
-            pass
     fps = float(probe["fps"])
     capture = cv2.VideoCapture(str(source_path))
     output = None
@@ -392,10 +394,10 @@ def ensure_downscaled_variant(video, target_size, fit="crop", printer=print):
         if not times:
             raise VideoFixtureError(f"video {source_path} contains no decodable frames")
         save_timestamps(temporary, times)
-        os.replace(temporary, variant)
         os.replace(temporary_timestamps, timestamps_path(variant))
+        os.replace(temporary, variant)
         return variant
-    except Exception:
+    except BaseException:
         for path in (temporary, temporary_timestamps):
             try:
                 path.unlink()

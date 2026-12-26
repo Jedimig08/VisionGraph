@@ -323,6 +323,85 @@ class VariantTests(unittest.TestCase):
                 list((Path(tmp) / video_fixtures.DOWNSCALED_DIR_NAME).iterdir()), []
             )
 
+    def test_interrupted_variant_creation_cleans_up_on_keyboard_interrupt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clip.mp4"
+            write_video(video, size=(64, 48), fps=15.0, frames=3)
+            variant = video_fixtures.variant_path(video, (32, 24), fit="crop")
+            with mock.patch.object(
+                video_fixtures, "save_timestamps", side_effect=KeyboardInterrupt
+            ):
+                with self.assertRaises(KeyboardInterrupt):
+                    video_fixtures.ensure_downscaled_variant(
+                        video, (32, 24), fit="crop", printer=None
+                    )
+            self.assertFalse(variant.exists())
+            self.assertFalse(video_fixtures.timestamps_path(variant).exists())
+            self.assertEqual(
+                list((Path(tmp) / video_fixtures.DOWNSCALED_DIR_NAME).iterdir()), []
+            )
+
+    def test_failed_final_replace_leaves_no_partial_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clip.mp4"
+            write_video(video, size=(64, 48), fps=15.0, frames=3)
+            variant = video_fixtures.variant_path(video, (32, 24), fit="crop")
+            real_replace = os.replace
+
+            def fail_on_final(source, destination):
+                if Path(destination) == variant:
+                    raise OSError("simulated crash before commit")
+                return real_replace(source, destination)
+
+            with mock.patch.object(video_fixtures.os, "replace", side_effect=fail_on_final):
+                with self.assertRaises(OSError):
+                    video_fixtures.ensure_downscaled_variant(
+                        video, (32, 24), fit="crop", printer=None
+                    )
+            self.assertFalse(variant.exists())
+            self.assertEqual(
+                [
+                    item.name
+                    for item in (Path(tmp) / video_fixtures.DOWNSCALED_DIR_NAME).iterdir()
+                ],
+                [video_fixtures.timestamps_path(variant).name],
+            )
+
+    def test_stale_timestamps_sidecar_triggers_regeneration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clip.mp4"
+            write_video(video, size=(64, 48), fps=15.0, frames=3)
+            messages = []
+            variant = video_fixtures.ensure_downscaled_variant(
+                video, (32, 24), fit="crop", printer=messages.append
+            )
+            video_fixtures.save_timestamps(variant, [0.0, 0.1])
+            again = video_fixtures.ensure_downscaled_variant(
+                video, (32, 24), fit="crop", printer=messages.append
+            )
+            self.assertEqual(again, variant)
+            self.assertEqual(len(messages), 2)
+            self.assertEqual(
+                len(video_fixtures.load_timestamps(variant)),
+                video_fixtures.probe_video(variant)["frame_count"],
+            )
+
+    def test_variant_uses_high_quality_yuv444p_encoding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clip.mp4"
+            write_video(video, size=(64, 48), fps=15.0, frames=3)
+            self.assertEqual(video_fixtures.VARIANT_CODEC, "libx264")
+            self.assertIn(video_fixtures.VARIANT_CRF, ("10", "11", "12"))
+            variant = video_fixtures.ensure_downscaled_variant(
+                video, (32, 24), fit="crop", printer=None
+            )
+            import av
+
+            with av.open(str(variant)) as container:
+                context = container.streams.video[0].codec_context
+                self.assertEqual(context.name, "h264")
+                self.assertEqual(context.pix_fmt, "yuv444p")
+
     def test_source_update_regenerates_variant(self):
         with tempfile.TemporaryDirectory() as tmp:
             video = Path(tmp) / "clip.mp4"

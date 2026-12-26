@@ -29,7 +29,7 @@ MODES = (
 )
 DEFAULT_MODES = tuple(name for name, _ in MODES)
 DEFAULT_MIN_COVERAGE = 0.8
-MEASURE_VIDEO_SECONDS = 8.0
+MEASURE_VIDEO_SECONDS = 5.0
 CALIBRATION_ESTIMATE_SECONDS = 60.0
 MAX_CALIBRATION_VIDEO_SECONDS = 15.0
 MAX_CALIBRATION_FRAME_SECONDS = 30.0
@@ -282,8 +282,8 @@ def build_parser():
     parser.add_argument(
         "--fit",
         choices=video_fixtures.FIT_MODES,
-        default="crop",
-        help="how to adapt a clip to the target resolution (default crop)",
+        default="pad",
+        help="how to adapt a clip to the target resolution (default pad)",
     )
     parser.add_argument(
         "--min-coverage",
@@ -388,7 +388,7 @@ def run_case(
     target,
     mode,
     marker_area,
-    fit="crop",
+    fit="pad",
     max_frames=None,
     min_coverage=0.8,
     measure_seconds=MEASURE_VIDEO_SECONDS,
@@ -548,31 +548,32 @@ def run_case(
             wall_seconds = time.perf_counter() - live_started_wall
             _restore_live(pipe, original_find, original_aruco)
 
-        if live_frames == 0:
-            reasons.append("no live frames were processed")
-        if calibrated_frames == 0:
-            detail = ""
-            if calibration_stopped_early:
-                detail = (
-                    f" (stopped after {live_frames} frames / "
-                    f"{float(wrapped.time) - live_start_video:.1f}s)"
-                )
-            reasons.append(
-                "calibration never became active during live frames" + detail
-            )
-        else:
-            marker_ratio = marker4_calibrated / float(calibrated_frames)
-            valid_ratio = valid_calibrated / float(calibrated_frames)
-            if marker_ratio < min_coverage:
+        if bootstrap_done:
+            if live_frames == 0:
+                reasons.append("no live frames were processed")
+            if calibrated_frames == 0:
+                detail = ""
+                if calibration_stopped_early:
+                    detail = (
+                        f" (stopped after {live_frames} frames / "
+                        f"{float(wrapped.time) - live_start_video:.1f}s)"
+                    )
                 reasons.append(
-                    f"marker 4 detected in {marker_ratio:.1%} of calibrated "
-                    f"frames (need {min_coverage:.0%})"
+                    "calibration never became active during live frames" + detail
                 )
-            if valid_ratio < min_coverage:
-                reasons.append(
-                    f"valid pose in {valid_ratio:.1%} of calibrated frames "
-                    f"(need {min_coverage:.0%})"
-                )
+            else:
+                marker_ratio = marker4_calibrated / float(calibrated_frames)
+                valid_ratio = valid_calibrated / float(calibrated_frames)
+                if marker_ratio < min_coverage:
+                    reasons.append(
+                        f"marker 4 detected in {marker_ratio:.1%} of calibrated "
+                        f"frames (need {min_coverage:.0%})"
+                    )
+                if valid_ratio < min_coverage:
+                    reasons.append(
+                        f"valid pose in {valid_ratio:.1%} of calibrated frames "
+                        f"(need {min_coverage:.0%})"
+                    )
 
         if (
             measure_start_video is not None
