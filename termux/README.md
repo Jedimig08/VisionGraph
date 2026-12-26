@@ -3,8 +3,8 @@
 This is the phone runtime. `termux_web.py` serves a text-only viewer and spawns
 `visiongraph.py --sink json`; the `termux/` scripts run it as a service against
 the local CommandHub (`127.0.0.1:8080`). The vision pipeline, camera source,
-overlay, and pose schema are shared with the PC (`pipeline.py`, `sources.py`,
-`overlay.py`, `snapshot.py`), and discovery is unified: mDNS when `zeroconf` is
+overlay, and pose schema are shared with the PC (`vision/pipeline.py`,
+`sources.py`, `overlay.py`, `snapshot.py`), and discovery is unified: mDNS when `zeroconf` is
 present, otherwise the fixed local URL. Calibration is fresh per run and
 confirms itself after two stable seconds; there is no saved-calibration catalog.
 
