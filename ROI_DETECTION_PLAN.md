@@ -1,6 +1,6 @@
 # ROI Detection Plan — three detection modes
 
-Status: implemented. This file supersedes all earlier drafts.
+Status: implemented, except for the planned optimization in section 6. This file supersedes all earlier drafts.
 
 ## 1. Modes
 
@@ -96,3 +96,27 @@ Tests cover synthetic black/white markers, inverted/all-dark rejection, size
 filtering with carriage exemption, geometry-seeded carriage ROI, ROI-only
 detection with no full-frame detector calls, previous-inside-ROI crop mapping,
 mode validation, debug overlay, and bootstrap timeout with no retry.
+
+## 6. Planned optimization: ROI-only pose refinement
+
+**Status: planned, not implemented.**
+
+When pose refinement is active, `PoseEstimator.update()` currently passes the
+full frame to `subpixel_refiner.refine_marker_corners()` for marker 4. That
+function converts the full frame to grayscale before sampling the four marker
+edges. Consequently, the full-corner and sentinel paths both pay the full-frame
+conversion cost; sentinel only reduces detector ROI work.
+
+The proposed optimization is to refine marker 4 inside a padded ROI:
+
+`full frame -> marker-4 ROI crop -> grayscale crop -> sample edges -> map corners back`
+
+The crop must include enough margin for the edge-search radius and preserve
+border behavior. Cropping exactly to the marker can change refinement results.
+Refined corners must be translated back to full-frame coordinates before the
+homography is applied.
+
+This could reduce full-frame grayscale conversion and memory traffic, especially
+at 4K, but it requires a code change and validation. Validate corner and pose
+results against the current full-frame path across resolutions and edge cases,
+and benchmark the full pipeline before enabling it.
