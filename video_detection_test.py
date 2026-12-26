@@ -1,7 +1,7 @@
 """Functional detection checks over local video fixtures.
 
 For every clip in the video folder and every eligible advertised resolution, run
-all three detection modes for an 8 second video-time window after calibration
+all three detection modes for a 5 second video-time window after calibration
 and report whether calibration, marker ``4`` tracking, pose validity, and the
 mode-specific ROI invariants held.  Progress redraws live in a terminal and is
 flushed periodically when piped.  No timing values are asserted; use
