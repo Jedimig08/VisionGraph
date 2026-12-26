@@ -183,3 +183,30 @@ bugs hide between modes.
 1. Sentinel threshold/cycle.
 2. Variant cache key and temp-name races.
 3. Live-input benchmark before trusting replay fps.
+
+## Geometric-mode downside (2026-12-26)
+
+Geometric detection is the fastest live mode and passes the current replay
+matrix, but it should not be treated as the only detection method in the
+system.
+
+Geometric detection finds dark quadrilateral candidates and assigns marker
+IDs by position/prior. It does not decode an ArUco ID, so by itself it does
+not prove that the carriage square is really marker `4`, or that a corner
+square is the corner it was assigned to. A false square, changed lighting,
+occlusion, board movement, or a similar-looking object inside an ROI can
+produce a fast but wrong pose.
+
+Keep the current split:
+
+- ArUco bootstrap/recovery confirms identity, especially marker `4`.
+- Geometric ROI detection does the fast live tracking.
+- Sentinel/full-corner checks watch for board movement and stale calibration.
+- Previous and previous-with-ROI remain useful as test baselines, debugging
+  comparisons, and fallback modes.
+
+Do not delete the other modes until geometric mode has survived different
+lighting, occlusion, board movement, false-square scenes, and live
+camera/network input — not only cached replay. Before autonomous motor
+movement, identity confirmation and recovery matter more than raw fps: a
+fast wrong pose is worse than a slower correct one.
