@@ -815,14 +815,18 @@ class GeometricDetectionTests(unittest.TestCase):
         )
 
         def fallback_locate(gray, box, approx_corners=None, config=None):
-            center = np.asarray(approx_corners, dtype=np.float64).reshape(-1, 2).mean(axis=0)
-            nearest = min(
-                truth.values(),
-                key=lambda pts: np.linalg.norm(pts.mean(axis=0) - center),
-            )
-            return subpixel_refiner.SubpixelRefinement(
-                success=True, corners=nearest.copy()
-            )
+            # approx_corners are local to the ROI crop; recover the crop
+            # offset by matching against the shifted priors' boxes.
+            approx = np.asarray(approx_corners, dtype=np.float64).reshape(-1, 2)
+            for marker_id, prior in shifted.items():
+                box_px = (180 if marker_id == 4 else 140) * geometric.detection_scale(frame.shape)
+                bx, by, _bw, _bh = roi._box_for_points(prior, box_px, frame.shape)
+                if np.allclose(approx, prior - np.asarray([bx, by])):
+                    return subpixel_refiner.SubpixelRefinement(
+                        success=True,
+                        corners=truth[marker_id] - np.asarray([bx, by]),
+                    )
+            raise AssertionError("approx corners match no shifted prior")
 
         with mock.patch.object(
             detector.cv2,

@@ -109,8 +109,6 @@ translated back to full-frame coordinates before the homography is applied.
 If no valid box exists it falls back to full-frame
 `refine_marker_corners()`.
 
-Remaining known waste: geometric detection
-(`ArucoMarkerDetector._detect_with_priors`) still converts the whole frame
-to grayscale every frame before working inside its ROI boxes. Cropping
-first / reusing one grayscale conversion is the next speed candidate;
-validate with `python evaluate.py --mode geometric` before/after.
+Geometric detection (`ArucoMarkerDetector._detect_with_priors`) also
+grayscales only each marker's ROI crop, not the whole frame (2026-12-27:
++14-31% fps at 4000px-wide resolutions on zetoserver, 16/16 PASS).

@@ -1,5 +1,7 @@
 """ArUco and ROI-assisted marker detection."""
 
+from dataclasses import replace
+
 import cv2
 import numpy as np
 
@@ -184,7 +186,7 @@ class ArucoMarkerDetector:
                 if int(marker_id) in allowed
             }
         scale = detection_scale(frame.shape)
-        gray = subpixel_refiner._to_grayscale(frame)
+        frame_array = np.asarray(frame)
         detections = {}
         missing = []
         debug = {
@@ -221,14 +223,26 @@ class ArucoMarkerDetector:
             ) * scale
             box = _box_for_points(prior, box_px, frame.shape)
             debug["boxes"][marker_id] = box
-            points = np.asarray(prior, dtype=np.float32).reshape(-1, 1, 2)
+            # Grayscale only the ROI crop, not the whole frame.
+            bx, by, bw, bh = box
+            gray = subpixel_refiner._to_grayscale(
+                frame_array[by:by + bh, bx:bx + bw]
+            )
+            offset = np.asarray([bx, by], dtype=np.float64)
+            points = np.asarray(prior - offset, dtype=np.float32).reshape(-1, 1, 2)
             self.cv2.cornerSubPix(gray, points, (window, window), (0, 0), criteria)
-            corners = points.reshape(4, 2).astype(np.float64)
+            corners = points.reshape(4, 2).astype(np.float64) + offset
             shift = float(np.linalg.norm(corners - prior, axis=1).max())
             if shift > max_shift:
                 result = subpixel_refiner.locate_square_in_box(
-                    gray, box, approx_corners=prior, config=refiner_cfg
+                    gray, (0, 0, bw, bh), approx_corners=prior - offset,
+                    config=refiner_cfg,
                 )
+                if result.corners is not None:
+                    result = replace(
+                        result,
+                        corners=np.asarray(result.corners, dtype=np.float64) + offset,
+                    )
                 refinement = {
                     "success": bool(result.success and result.corners is not None),
                     "reason": getattr(result, "reason", ""),
@@ -256,9 +270,9 @@ class ArucoMarkerDetector:
                     "inner_median": 0.0,
                 }
             else:
-                measured = subpixel_refiner.confirm_black_white_marker(gray, corners)
+                measured = subpixel_refiner.confirm_black_white_marker(gray, corners - offset)
                 accepted = measured.confirmed or subpixel_refiner.confirm_dark_border(
-                    gray, corners
+                    gray, corners - offset
                 )
                 debug["confirmations"][marker_id] = {
                     "confirmed": bool(accepted),
