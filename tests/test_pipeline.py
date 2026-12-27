@@ -261,9 +261,16 @@ class VisionPipelineTests(unittest.TestCase):
 
     def test_geometric_rotates_sentinel_over_frames(self):
         pipe, frame, _truth = self._sentinel_setup()
-        pipe.seq = pipeline.SENTINEL_ROTATION_FRAMES
+        pipe.seq = pipeline.SENTINEL_CHECK_INTERVAL_FRAMES
         pipe.step(frame, now=1.0)
         self.assertEqual(set(pipe.roi_debug["refinements"]), {4, 1})
+
+    def test_geometric_skips_sentinel_between_checks(self):
+        pipe, frame, _truth = self._sentinel_setup()
+        pipe.seq = 1
+        pipe.step(frame, now=1.0)
+        self.assertEqual(set(pipe.roi_debug["refinements"]), {4})
+        self.assertEqual(set(pipe.priors), {0, 1, 2, 3, 4})
 
     def test_roi_modes_are_configured_on_the_detector(self):
         pipe = pipeline.VisionPipeline(
@@ -375,11 +382,16 @@ class VisionPipelineTests(unittest.TestCase):
             for _ in range(pipeline.PRIOR_MISS_LIMIT - 1):
                 pipe.step(frame, now=1.0)
                 self.assertEqual(set(pipe.priors), set(priors))
-            pipe.step(frame, now=1.0)
+            # Corners only miss on frames where they are actually
+            # checked (sentinel or full check), so expiry takes longer
+            # than PRIOR_MISS_LIMIT frames, but repeated misses still
+            # expire every stale corner prior.
+            for _ in range(60):
+                if set(pipe.priors) == {4}:
+                    break
+                pipe.step(frame, now=1.0)
 
-        # Only the checked sentinel corner (0) can miss; corners the
-        # rotation deliberately leaves unchecked keep their priors.
-        self.assertEqual(set(pipe.priors), {1, 2, 3, 4})
+        self.assertEqual(set(pipe.priors), {4})
         self.assertEqual(
             pipe._full_check_remaining, pipeline.SENTINEL_FULL_CHECK_FRAMES
         )
@@ -387,7 +399,7 @@ class VisionPipelineTests(unittest.TestCase):
     def test_sentinel_rotation_keeps_all_corner_priors(self):
         pipe, frame, _truth = self._sentinel_setup()
         checked = set()
-        for index in range(pipeline.SENTINEL_ROTATION_FRAMES * 4):
+        for index in range(pipeline.SENTINEL_CHECK_INTERVAL_FRAMES * 4):
             pipe.step(frame, now=1.0 + index / 30.0)
             checked.update(pipe.roi_debug["refinements"])
         self.assertEqual(set(pipe.priors), {0, 1, 2, 3, 4})

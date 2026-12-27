@@ -24,7 +24,11 @@ from vision.tracking.pose import PoseEstimator, PoseEstimatorConfig
 from vision.tracking.tracker import MarkerTracker
 
 SENTINEL_ORDER = (0, 1, 3, 2)
-SENTINEL_ROTATION_FRAMES = 15
+# Check one sentinel corner every this many frames, rotating the corner
+# each check. The board does not move frame to frame, so checking every
+# frame only burns detection time; at 30fps this still notices movement
+# within a few frames and cycles all four corners in under a second.
+SENTINEL_CHECK_INTERVAL_FRAMES = 5
 SENTINEL_FULL_CHECK_FRAMES = 3
 PRIOR_MISS_LIMIT = 5
 
@@ -411,7 +415,8 @@ class VisionPipeline:
             and getattr(self.tracker, "calibration_sources", None)
         ):
             sentinel = SENTINEL_ORDER[
-                (self.seq // SENTINEL_ROTATION_FRAMES) % len(SENTINEL_ORDER)
+                (self.seq // SENTINEL_CHECK_INTERVAL_FRAMES)
+                % len(SENTINEL_ORDER)
             ]
             sources = getattr(self.tracker, "calibration_sources", None)
             diagonal = math.hypot(frame.shape[1], frame.shape[0])
@@ -435,9 +440,14 @@ class VisionPipeline:
             if self._full_check_remaining > 0:
                 corner_ids = None
                 checked_ids = None
-            else:
+            elif self.seq % SENTINEL_CHECK_INTERVAL_FRAMES == 0:
                 corner_ids = (sentinel,)
                 checked_ids = (4, sentinel)
+            else:
+                # Between sentinel checks only the carriage is tracked.
+                corner_ids = ()
+                checked_ids = (4,)
+                sentinel = None
         detect_kwargs = {"priors": self.priors}
         if corner_ids is not None:
             detect_kwargs["corner_ids"] = corner_ids
@@ -475,11 +485,9 @@ class VisionPipeline:
                 merged = {**self.priors, **fresh}
                 expired = False
                 # Only markers checked this frame can miss. In sentinel
-                # mode three corners are deliberately unchecked while the
-                # fourth is watched for SENTINEL_ROTATION_FRAMES frames;
-                # counting those frames as misses expired their priors
-                # (PRIOR_MISS_LIMIT < rotation), so only one corner was
-                # ever sentinel-checked.
+                # mode most corners are deliberately unchecked on most
+                # frames; counting those frames as misses expired their
+                # priors, so only one corner was ever sentinel-checked.
                 checked = (
                     set(int(marker_id) for marker_id in checked_ids)
                     if checked_ids is not None
