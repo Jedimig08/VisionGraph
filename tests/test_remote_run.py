@@ -80,6 +80,13 @@ class CommandBuilderTests(unittest.TestCase):
             "video_detection_test.py --res 640x480 --modes previous geometric",
         )
 
+    def test_detection_remote_command_defaults_to_all_cached(self):
+        args = self.make_args()
+        command = remote_run.build_remote_run_command(args, "detection", [])
+        self.assertTrue(
+            command.endswith("video_detection_test.py --all-cached")
+        )
+
     def test_benchmark_remote_command_adds_video_and_output(self):
         args = self.make_args()
         command = remote_run.build_remote_run_command(

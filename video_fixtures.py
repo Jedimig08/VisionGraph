@@ -11,8 +11,10 @@ import fractions
 import json
 import math
 import os
+import re
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 import cv2
 import numpy as np
@@ -31,6 +33,14 @@ FIT_MODES = ("crop", "stretch", "pad")
 
 class VideoFixtureError(RuntimeError):
     """A missing or invalid local video fixture."""
+
+
+class CachedVariant(NamedTuple):
+    """One existing downscaled video and its baked-in replay properties."""
+
+    path: Path
+    target_size: tuple
+    fit: str
 
 
 def default_video_dir():
@@ -304,6 +314,63 @@ def variant_path(video, target_size, fit="pad"):
     width, height = parse_resolution(target_size)
     stem = f"{Path(video).stem}_{width}x{height}_{fit}"
     return Path(video).parent / DOWNSCALED_DIR_NAME / f"{stem}.mp4"
+
+
+def cached_variants(video):
+    """Return existing, valid downscaled variants belonging to ``video``.
+
+    Unlike :func:`ensure_downscaled_variant`, this read-only enumerator never
+    creates or repairs files.  A matching cache entry is considered invalid
+    when its metadata is missing, stale, or inconsistent with the video.
+    """
+    source = Path(video)
+    directory = source.parent / DOWNSCALED_DIR_NAME
+    if not directory.is_dir():
+        return []
+    try:
+        source_mtime = source.stat().st_mtime_ns
+    except OSError as exc:
+        raise VideoFixtureError(f"cannot stat source video {source}: {exc}") from exc
+
+    fit_pattern = "|".join(re.escape(fit) for fit in FIT_MODES)
+    pattern = re.compile(
+        rf"^{re.escape(source.stem)}_(\d+)x(\d+)_({fit_pattern})\.mp4$"
+    )
+    variants = []
+    for path in sorted(directory.iterdir(), key=lambda item: item.name):
+        if not path.is_file():
+            continue
+        match = pattern.fullmatch(path.name)
+        if match is None:
+            continue
+        try:
+            target = parse_resolution((int(match.group(1)), int(match.group(2))))
+        except (TypeError, ValueError) as exc:
+            raise VideoFixtureError(
+                f"invalid cached variant {path}: invalid target resolution"
+            ) from exc
+        timestamps = load_timestamps(path)
+        if not timestamps:
+            raise VideoFixtureError(
+                f"cached variant {path} has missing or invalid timestamps sidecar"
+            )
+        if path.stat().st_mtime_ns < source_mtime:
+            raise VideoFixtureError(
+                f"cached variant {path} is older than source video {source}"
+            )
+        probe = probe_video(path)
+        if probe["resolution"] != target:
+            raise VideoFixtureError(
+                f"cached variant {path} resolution {probe['resolution']} does not "
+                f"match filename target {target}"
+            )
+        if len(timestamps) != probe["frame_count"]:
+            raise VideoFixtureError(
+                f"cached variant {path} has {len(timestamps)} timestamps but "
+                f"{probe['frame_count']} frames"
+            )
+        variants.append(CachedVariant(path, target, match.group(3)))
+    return variants
 
 
 def ensure_downscaled_variant(video, target_size, fit="pad", printer=print):

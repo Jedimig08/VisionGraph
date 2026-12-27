@@ -216,6 +216,11 @@ def build_remote_run_command(args, action, forward):
     else:
         script = "video_detection_test.py"
         remove = ""
+        if not (
+            _has_option(forward, "--res")
+            or _has_option(forward, "--all-cached")
+        ):
+            forward = ["--all-cached", *forward]
     forwarded = " ".join(shlex.quote(token) for token in forward)
     command = f"cd {directory} && {remove}.venv/bin/python {script}"
     if forwarded:

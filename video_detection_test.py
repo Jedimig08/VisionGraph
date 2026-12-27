@@ -1,7 +1,7 @@
 """Functional detection checks over local video fixtures.
 
 For every clip in the video folder and every eligible advertised resolution, run
-all three detection modes for a 5 second video-time window after calibration
+all three detection modes for an 8 second video-time window after calibration
 and report whether calibration, marker ``4`` tracking, pose validity, and the
 mode-specific ROI invariants held.  Progress redraws live in a terminal and is
 flushed periodically when piped.  No timing values are asserted; use
@@ -269,14 +269,25 @@ def build_parser():
     parser.add_argument(
         "--res",
         nargs="+",
-        help="limit replay to these target resolutions, e.g. 640x480 960x720",
+        help=(
+            "limit replay to these target resolutions, e.g. 640x480 960x720; "
+            "when combined with --all-cached, filter cached targets"
+        ),
+    )
+    parser.add_argument(
+        "--all-cached",
+        action="store_true",
+        help=(
+            "run the native clip and every valid cached downscaled variant; "
+            "do not create or repair variants"
+        ),
     )
     parser.add_argument(
         "--modes",
         nargs="+",
-        choices=DEFAULT_MODES,
+        choices=DEFAULT_MODES + ("all",),
         default=list(DEFAULT_MODES),
-        help="detection modes to run (default all three)",
+        help="detection modes to run, or 'all' (default all three)",
     )
     parser.add_argument(
         "--fit",
@@ -327,6 +338,24 @@ def _parse_res_filter(values):
         except (TypeError, ValueError) as exc:
             raise DetectionTestError(f"--res {value}: {exc}") from exc
     return set(parsed)
+
+
+def _resolve_modes(values):
+    if values is None:
+        return DEFAULT_MODES
+    if isinstance(values, str):
+        values = [values]
+    values = tuple(values)
+    if "all" in values:
+        if len(values) != 1:
+            raise DetectionTestError("--modes all cannot be combined with other modes")
+        return DEFAULT_MODES
+    unknown = set(values) - set(DEFAULT_MODES)
+    if unknown:
+        raise DetectionTestError(
+            "unknown detection mode(s): " + ", ".join(sorted(unknown))
+        )
+    return values
 
 
 def _mode_kwargs(mode):
@@ -392,12 +421,14 @@ def run_case(
     min_coverage=0.8,
     measure_seconds=MEASURE_VIDEO_SECONDS,
     on_progress=None,
+    replay=None,
 ):
     measure_seconds = _validate_measure_seconds(measure_seconds)
     marker_width, marker_height = marker_area
-    replay = video_fixtures.ensure_downscaled_variant(
-        video, target, fit=fit
-    )
+    if replay is None:
+        replay = video_fixtures.ensure_downscaled_variant(
+            video, target, fit=fit
+        )
     wrapped = sources.VideoFileSource(replay)
     source_fps = float(getattr(wrapped, "fps", 0.0) or 30.0)
     calibration_frame_cap = max(
@@ -671,11 +702,16 @@ def run_case(
 
 
 def run_all(args):
+    res_values = getattr(args, "res", None)
+    all_cached = getattr(args, "all_cached", False) or res_values is None
+
+    modes = _resolve_modes(getattr(args, "modes", None))
+    fit = getattr(args, "fit", "pad")
     videos = video_fixtures.find_videos(args.video_dir)
     marker_area_override = (
         _parse_marker_area(args.marker_area) if args.marker_area else None
     )
-    res_filter = _parse_res_filter(args.res)
+    res_filter = _parse_res_filter(res_values)
     measure_seconds = _validate_measure_seconds(
         getattr(args, "measure_video_seconds", MEASURE_VIDEO_SECONDS)
     )
@@ -687,11 +723,25 @@ def run_all(args):
             metadata
         )
         probe = video_fixtures.probe_video(video)
-        targets = video_fixtures.target_resolutions(
-            metadata, max_size=probe["resolution"]
-        )
-        if res_filter is not None:
-            targets = [target for target in targets if target in res_filter]
+        if all_cached:
+            # Include the native clip even when it is below the normal --res
+            # eligibility floor. Cached variants keep their baked-in fit.
+            targets = [(probe["resolution"], video, fit)]
+            for variant in video_fixtures.cached_variants(video):
+                targets.append((variant.target_size, variant.path, variant.fit))
+            if res_filter is not None:
+                targets = [
+                    target
+                    for target in targets
+                    if target[0] in res_filter
+                ]
+        else:
+            targets = video_fixtures.target_resolutions(
+                metadata, max_size=probe["resolution"]
+            )
+            if res_filter is not None:
+                targets = [target for target in targets if target in res_filter]
+            targets = [(target, None, fit) for target in targets]
         if not targets:
             raise video_fixtures.VideoFixtureError(
                 f"{video.name}: no eligible resolutions to test "
@@ -706,8 +756,8 @@ def run_all(args):
             f"{marker_area[0]:g}x{marker_area[1]:g} mm, "
             f"{len(targets)} target resolution(s)"
         )
-        for target in targets:
-            for mode in args.modes:
+        for target, replay, case_fit in targets:
+            for mode in modes:
                 cases.append(
                     {
                         "video": video,
@@ -716,6 +766,8 @@ def run_all(args):
                         "target_size": target,
                         "target": video_fixtures.format_resolution(target),
                         "mode": mode,
+                        "fit": case_fit,
+                        "replay": replay,
                     }
                 )
 
@@ -727,16 +779,21 @@ def run_all(args):
     any_failure = False
     for index, case in enumerate(cases, 1):
         ui.begin_case(index, len(cases), case)
+        run_kwargs = {
+            "fit": case["fit"],
+            "max_frames": args.max_frames,
+            "min_coverage": args.min_coverage,
+            "measure_seconds": measure_seconds,
+            "on_progress": ui.tick,
+        }
+        if case["replay"] is not None:
+            run_kwargs["replay"] = case["replay"]
         row = run_case(
             case["video"],
             case["target_size"],
             case["mode"],
             case["marker_area"],
-            fit=args.fit,
-            max_frames=args.max_frames,
-            min_coverage=args.min_coverage,
-            measure_seconds=measure_seconds,
-            on_progress=ui.tick,
+            **run_kwargs,
         )
         row["video"] = case["video"].name
         row["camera_id"] = case["camera_id"]

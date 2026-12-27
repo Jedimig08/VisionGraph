@@ -213,15 +213,23 @@ It tests each advertised resolution, pauses and restarts the phone viewer,
 checks for black frames, and writes a JSON report to
 `phone_resolution_probe.json` in the current directory.
 
-Run the functional detection checks over every clip in the folder, every
-eligible resolution (`>=640x480` and no larger than the recording), and all
-three detection modes. `--fit pad` is the default, preserving the source
-aspect ratio with black borders so corner markers are not cut off. The marker
-area comes from each clip's sidecar by
-default; `--marker-area` overrides it for every clip:
+Run the functional detection checks over clips in the folder. With only
+`--modes` (or no target options), the command defaults to `--all-cached`.
+`--res` limits replay to eligible advertised resolutions
+(`>=640x480` and no larger than the recording). `--all-cached` runs the native
+clip plus every valid cached variant in `videos/.downscaled/`, using each
+variant's baked-in fit and never creating or repairing cache files. Combine
+`--res` with `--all-cached` to filter the native/cached targets by resolution.
+Use
+`--modes all` (or list `previous`, `previous-with-ROI`, and `geometric`
+individually) to select detection modes. `--fit pad` is the default for variants
+created by `--res`, preserving the source aspect ratio with black borders so
+corner markers are not cut off. The marker area comes from each clip's sidecar
+by default; `--marker-area` overrides it for every clip:
 
 ```
-python video_detection_test.py [--marker-area 600x400] [--modes previous previous-with-ROI geometric] \
+python video_detection_test.py [--res 640x480 960x720] [--all-cached] \
+  [--marker-area 600x400] [--modes all] \
   [--fit pad|crop|stretch] [--measure-video-seconds 5]
 ```
 
@@ -280,7 +288,8 @@ python remote_run.py [--host zetoserver] [--remote-dir ~/VisionGraph] \
 python remote_run.py benchmark [benchmark.py --video args...]
 ```
 
-`detection` is the default action. When run from an interactive terminal, SSH
+`detection` is the default action. If no target is forwarded, the launcher
+supplies `--all-cached` explicitly. When run from an interactive terminal, SSH
 allocates a remote TTY so progress redraws live; piped output receives flushed
 periodic updates instead. Benchmark runs always use `--video` and write their
 CSV on the server first, then copy it back to the local `--output` path. Use

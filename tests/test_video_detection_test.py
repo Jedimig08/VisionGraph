@@ -131,8 +131,35 @@ class ParserAndModeTests(unittest.TestCase):
         self.assertFalse(geometric["previous_with_roi"])
         self.assertTrue(geometric["geometric_detection"])
 
+    def test_modes_only_defaults_to_all_cached(self):
+        args = video_detection_test.build_parser().parse_args(
+            ["--modes", "previous"]
+        )
+        self.assertFalse(args.all_cached)
+        self.assertIsNone(args.res)
+        self.assertEqual(args.modes, ["previous"])
+        args = video_detection_test.build_parser().parse_args(["--all-cached"])
+        self.assertTrue(args.all_cached)
+        self.assertIsNone(args.res)
+        args = video_detection_test.build_parser().parse_args(
+            ["--res", "640x480", "--all-cached"]
+        )
+        self.assertTrue(args.all_cached)
+        self.assertEqual(args.res, ["640x480"])
+
+    def test_modes_all_expands_to_every_mode(self):
+        args = video_detection_test.build_parser().parse_args(
+            ["--res", "640x480", "--modes", "all"]
+        )
+        self.assertEqual(
+            video_detection_test._resolve_modes(args.modes),
+            video_detection_test.DEFAULT_MODES,
+        )
+        with self.assertRaises(video_detection_test.DetectionTestError):
+            video_detection_test._resolve_modes(["all", "previous"])
+
     def test_measure_video_seconds_default_and_validation(self):
-        args = video_detection_test.build_parser().parse_args([])
+        args = video_detection_test.build_parser().parse_args(["--res", "640x480"])
         self.assertEqual(args.measure_video_seconds, 5.0)
         self.assertEqual(
             video_detection_test._validate_measure_seconds("2.5"), 2.5
@@ -144,7 +171,7 @@ class ParserAndModeTests(unittest.TestCase):
                 video_detection_test._validate_measure_seconds(value)
         with self.assertRaises(SystemExit):
             video_detection_test.build_parser().parse_args(
-                ["--measure-video-seconds", "0"]
+                ["--res", "640x480", "--measure-video-seconds", "0"]
             )
 
 
@@ -528,7 +555,7 @@ class RunAllTests(unittest.TestCase):
             args = SimpleNamespace(
                 video_dir=directory,
                 marker_area=None,
-                res=None,
+                res=["640x480"],
                 modes=("previous",),
                 fit="crop",
                 max_frames=None,
@@ -581,7 +608,7 @@ class RunAllTests(unittest.TestCase):
             args = SimpleNamespace(
                 video_dir=directory,
                 marker_area=None,
-                res=None,
+                res=["640x480"],
                 modes=("previous",),
                 fit="crop",
                 max_frames=None,
@@ -601,6 +628,142 @@ class RunAllTests(unittest.TestCase):
                 code = video_detection_test.run_all(args)
             self.assertEqual(code, 0)
 
+    def test_run_all_modes_only_defaults_to_all_cached(self):
+        with tempfile.TemporaryDirectory() as directory:
+            video = self.make_fixture(directory)
+            variant = video_fixtures.ensure_downscaled_variant(
+                video, (320, 240), fit="crop", printer=None
+            )
+            args = SimpleNamespace(
+                video_dir=directory,
+                marker_area=None,
+                res=None,
+                all_cached=False,
+                modes=("all",),
+                fit="pad",
+                max_frames=None,
+                min_coverage=0.8,
+                measure_video_seconds=0.2,
+            )
+            calls = []
+
+            def fake_run_case(
+                video, target, mode, marker_area, fit="pad", replay=None, **kwargs
+            ):
+                calls.append(
+                    {
+                        "video": video,
+                        "target": target,
+                        "mode": mode,
+                        "fit": fit,
+                        "replay": replay,
+                    }
+                )
+                return {
+                    "passed": True,
+                    "reasons": [],
+                    "mode": mode,
+                    "target": video_fixtures.format_resolution(target),
+                    "live_frames": 1,
+                    "calibrated_ratio": 1.0,
+                    "marker4_ratio": 1.0,
+                    "valid_ratio": 1.0,
+                    "measured_video_seconds": 0.2,
+                    "wall_seconds": 0.1,
+                }
+
+            with mock.patch.object(
+                video_detection_test, "run_case", side_effect=fake_run_case
+            ), mock.patch.object(
+                video_fixtures,
+                "ensure_downscaled_variant",
+                side_effect=AssertionError("must not regenerate"),
+            ), redirect_stdout(io.StringIO()) as output:
+                code = video_detection_test.run_all(args)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), 6)
+        self.assertIn("collected 6 cases", output.getvalue())
+        native_calls = [call for call in calls if call["target"] == (640, 480)]
+        cached_calls = [call for call in calls if call["target"] == (320, 240)]
+        self.assertEqual(len(native_calls), 3)
+        self.assertEqual(len(cached_calls), 3)
+        self.assertTrue(all(call["replay"] == video for call in native_calls))
+        self.assertTrue(all(call["replay"] == variant for call in cached_calls))
+        self.assertTrue(all(call["fit"] == "crop" for call in cached_calls))
+        self.assertEqual(
+            {call["mode"] for call in calls}, set(video_detection_test.DEFAULT_MODES)
+        )
+
+    def test_run_all_all_cached_filters_targets_by_res(self):
+        with tempfile.TemporaryDirectory() as directory:
+            video = self.make_fixture(directory)
+            video_fixtures.ensure_downscaled_variant(
+                video, (320, 240), fit="crop", printer=None
+            )
+            args = SimpleNamespace(
+                video_dir=directory,
+                marker_area=None,
+                res=["320x240"],
+                all_cached=True,
+                modes=("previous",),
+                fit="pad",
+                max_frames=None,
+                min_coverage=0.8,
+                measure_video_seconds=0.2,
+            )
+            calls = []
+
+            def fake_run_case(
+                video, target, mode, marker_area, fit="pad", replay=None, **kwargs
+            ):
+                calls.append((target, replay, fit))
+                return {
+                    "passed": True,
+                    "reasons": [],
+                    "mode": mode,
+                    "target": video_fixtures.format_resolution(target),
+                    "live_frames": 1,
+                    "calibrated_ratio": 1.0,
+                    "marker4_ratio": 1.0,
+                    "valid_ratio": 1.0,
+                    "measured_video_seconds": 0.2,
+                    "wall_seconds": 0.1,
+                }
+
+            with mock.patch.object(
+                video_detection_test, "run_case", side_effect=fake_run_case
+            ), redirect_stdout(io.StringIO()):
+                code = video_detection_test.run_all(args)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], (320, 240))
+        self.assertEqual(calls[0][2], "crop")
+
+    def test_run_all_all_cached_rejects_invalid_cache_before_running_cases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            video = self.make_fixture(directory)
+            variant = video_fixtures.ensure_downscaled_variant(
+                video, (320, 240), fit="pad", printer=None
+            )
+            video_fixtures.timestamps_path(variant).unlink()
+            args = SimpleNamespace(
+                video_dir=directory,
+                marker_area=None,
+                res=None,
+                all_cached=True,
+                modes=("previous",),
+                fit="pad",
+                max_frames=None,
+                min_coverage=0.8,
+                measure_video_seconds=0.2,
+            )
+            with mock.patch.object(video_detection_test, "run_case") as run_mock:
+                with self.assertRaises(video_fixtures.VideoFixtureError):
+                    video_detection_test.run_all(args)
+            run_mock.assert_not_called()
+
     def test_main_errors_return_two_and_invalid_coverage_exits(self):
         with tempfile.TemporaryDirectory() as directory:
             self.assertEqual(
@@ -610,6 +773,8 @@ class RunAllTests(unittest.TestCase):
                         str(Path(directory) / "missing"),
                         "--marker-area",
                         "600x400",
+                        "--res",
+                        "640x480",
                     ]
                 ),
                 2,
@@ -636,6 +801,8 @@ class RunAllTests(unittest.TestCase):
                         directory,
                         "--marker-area",
                         "600x400",
+                        "--res",
+                        "640x480",
                         "--min-coverage",
                         "2",
                     ]

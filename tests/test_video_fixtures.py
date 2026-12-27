@@ -478,5 +478,63 @@ class VariantTests(unittest.TestCase):
             )
 
 
+class CachedVariantTests(unittest.TestCase):
+    def make_source_and_variant(self, directory):
+        source = Path(directory) / "clip.avi"
+        write_video(source, size=(64, 48), fps=15.0, frames=3)
+        variant = video_fixtures.ensure_downscaled_variant(
+            source, (32, 24), fit="pad", printer=None
+        )
+        return source, variant
+
+    def test_enumerates_existing_variants_with_baked_in_properties(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, variant = self.make_source_and_variant(tmp)
+            unrelated = Path(tmp) / video_fixtures.DOWNSCALED_DIR_NAME / "other_32x24_pad.mp4"
+            unrelated.write_bytes(b"not a variant of this source")
+            variants = video_fixtures.cached_variants(source)
+            self.assertEqual(
+                variants,
+                [video_fixtures.CachedVariant(variant, (32, 24), "pad")],
+            )
+
+    def test_missing_or_invalid_timestamps_raise_without_regenerating(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, variant = self.make_source_and_variant(tmp)
+            video_fixtures.timestamps_path(variant).unlink()
+            with self.assertRaisesRegex(
+                video_fixtures.VideoFixtureError, "timestamps"
+            ):
+                video_fixtures.cached_variants(source)
+            self.assertTrue(variant.is_file())
+
+    def test_stale_variant_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, variant = self.make_source_and_variant(tmp)
+            os.utime(
+                source,
+                ns=(source.stat().st_atime_ns, variant.stat().st_mtime_ns + 1),
+            )
+            with self.assertRaisesRegex(
+                video_fixtures.VideoFixtureError, "older"
+            ):
+                video_fixtures.cached_variants(source)
+
+    def test_frame_count_mismatch_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, variant = self.make_source_and_variant(tmp)
+            video_fixtures.save_timestamps(variant, [0.0])
+            with self.assertRaisesRegex(
+                video_fixtures.VideoFixtureError, "frames"
+            ):
+                video_fixtures.cached_variants(source)
+
+    def test_missing_cache_directory_is_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "clip.avi"
+            write_video(source)
+            self.assertEqual(video_fixtures.cached_variants(source), [])
+
+
 if __name__ == "__main__":
     unittest.main()
