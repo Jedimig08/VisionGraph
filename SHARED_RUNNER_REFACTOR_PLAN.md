@@ -1,6 +1,14 @@
 # Shared Runner Refactor Plan
 
-Status: planned, not implemented. Written 2026-12-27 against `433b646`.
+Status: implemented locally 2026-12-27 (phases 0-6), awaiting Miguel's
+review and push. Written 2026-12-27 against `433b646`.
+
+Implementation notes: `evaluation/` now owns mode specs, case discovery
+(explicit cached/advertised/benchmark-video policies), progress mechanics,
+scoped patching, and direct replay observations. Detection verdicts stay in
+`video_detection_test.py`; benchmark timing, live mode, mode rotation, and
+CSV stay in `benchmark.py`, which still runs the real `visiongraph.main()`
+path so resize timing is unchanged. No `evaluate.py`, no shims.
 
 ## Goal
 
@@ -44,7 +52,7 @@ Do not flatten these differences during the refactor:
 | Area | Detection test | Benchmark |
 | --- | --- | --- |
 | Purpose | correctness pass/fail | timing and CSV |
-| Default fit | `pad` | `crop` |
+| Default fit | `pad` | `pad` |
 | Default video window | 5 video seconds | 10 video seconds |
 | Default targets | native plus cached variants | eligible advertised resolutions |
 | Cached variants | replay existing files; `--all-resolutions` may create them | video mode currently goes through `visiongraph.main()` and may resize during replay |

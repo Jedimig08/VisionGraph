@@ -31,6 +31,10 @@ import setup_config
 import sources
 import video_fixtures
 import visiongraph
+from evaluation import cases as eval_cases
+from evaluation.cases import MODES, CaseDiscoveryError, discover_video_cases
+from evaluation.patching import ScopedPatches
+from evaluation.progress import LiveProgress, format_clock, format_summary
 from vision import pipeline
 from vision.detection.aruco import ArucoMarkerDetector
 from vision.tracking.pose import PoseEstimator
@@ -40,15 +44,23 @@ MEASURE_SECONDS = 10.0
 MEASURE_VIDEO_SECONDS = 10.0
 CALIBRATION_TIMEOUT_SECONDS = 60.0
 DEFAULT_OUTPUT = "/sdcard/Download/visiongraph_benchmark.csv"
+LOCAL_OUTPUT = "visiongraph_benchmark.csv"
+
+
+def default_output():
+    """CSV path when --output is not given.
+
+    On the phone that is the Download folder; anywhere else (PC,
+    server) it is a plain local file, so the benchmark just runs
+    and shows its results in the terminal without needing an
+    explicit path.
+    """
+    if Path(DEFAULT_OUTPUT).parent.is_dir():
+        return DEFAULT_OUTPUT
+    return LOCAL_OUTPUT
 FPS_TARGETS = (30,)
 MIN_WIDTH = 640
 MIN_HEIGHT = 480
-
-MODES = (
-    ("previous", ()),
-    ("previous-with-ROI", ("--roi-detection", "--previous-with-roi")),
-    ("geometric", ("--roi-detection", "--geometric-detection")),
-)
 
 CSV_FIELDS = (
     "status",
@@ -100,7 +112,7 @@ class RunSpec:
     video_fps: float | None = None
     source_resolution: str | None = None
     camera_id: str | None = None
-    fit: str = "crop"
+    fit: str = "pad"
     marker_area: tuple | None = None
 
 
@@ -154,8 +166,25 @@ def build_parser():
     parser.add_argument(
         "--fit",
         choices=video_fixtures.FIT_MODES,
-        default="crop",
-        help="how to adapt a clip to each target resolution (default crop)",
+        default="pad",
+        help="how to adapt a clip to each target resolution (default pad)",
+    )
+    parser.add_argument(
+        "--native",
+        action="store_true",
+        help=(
+            "with --video, decode the native clip and resize every frame "
+            "(default: replay cached downscaled variants, simulating a "
+            "camera delivering each target resolution)"
+        ),
+    )
+    parser.add_argument(
+        "--mode",
+        nargs="+",
+        choices=[*eval_cases.DEFAULT_MODES, "all"],
+        default=None,
+        metavar="MODE",
+        help="detection mode(s) to benchmark (default all three)",
     )
     parser.add_argument(
         "--measure-video-seconds",
@@ -169,8 +198,11 @@ def build_parser():
     parser.add_argument("--hub-url", help="CommandHub base URL (skips mDNS)")
     parser.add_argument(
         "--output",
-        default=DEFAULT_OUTPUT,
-        help=f"CSV output path (default {DEFAULT_OUTPUT})",
+        default=None,
+        help=(
+            "CSV output path (default: "
+            f"{DEFAULT_OUTPUT} on the phone, {LOCAL_OUTPUT} elsewhere)"
+        ),
     )
     parser.add_argument(
         "--calibration-timeout",
@@ -221,82 +253,77 @@ def build_run_matrix(resolutions, fps_targets=FPS_TARGETS, modes=MODES):
     combo = 0
     for resolution in resolutions:
         for fps in fps_targets:
-            offset = combo % len(modes)
-            rotated = list(modes[offset:]) + list(modes[:offset])
-            for mode, flags in rotated:
+            rotated = eval_cases.rotated_mode_specs(
+                combo, [eval_cases.mode_spec(mode) for mode, _ in modes]
+            )
+            for spec in rotated:
+                mode, flags = spec.name, spec.flags
                 runs.append(RunSpec(mode, resolution, int(fps), tuple(flags)))
             combo += 1
     return runs
 
 
 def build_video_run_matrix(
-    videos, *, fit="crop", camera_id=None, marker_area=None
+    videos,
+    *,
+    fit="pad",
+    camera_id=None,
+    marker_area=None,
+    modes=None,
+    native=False,
 ):
-    """Build the video matrix: clips x eligible resolutions x detection modes."""
-    runs = []
-    combo = 0
-    for video in videos:
-        metadata = video_fixtures.load_metadata(video)
-        video_camera_id = str(metadata.get("camera_id", ""))
-        if camera_id is not None and video_camera_id != str(camera_id):
-            continue
-        clip_marker_area = marker_area
-        if clip_marker_area is None:
-            clip_marker_area = video_fixtures.metadata_marker_area(metadata)
-        else:
-            clip_marker_area = (
-                float(clip_marker_area[0]),
-                float(clip_marker_area[1]),
-            )
-        probe = video_fixtures.probe_video(video)
-        source_resolution = video_fixtures.format_resolution(
-            probe["resolution"]
+    """Build the video matrix: clips x resolutions x detection modes.
+
+    By default each run replays the cached downscaled variant for its
+    target resolution, simulating a camera delivering that resolution
+    directly -- frame by frame, faster than real time, with no
+    per-frame decode-and-resize of the native clip.  ``native=True``
+    keeps the old behaviour: decode the native clip and resize every
+    frame, so resize timing is included.  Execution goes through the
+    real ``visiongraph.main()`` path either way.
+    """
+    policy = (
+        eval_cases.POLICY_BENCHMARK_VIDEO if native else eval_cases.POLICY_CACHED
+    )
+    try:
+        discovery = discover_video_cases(
+            videos,
+            policy=policy,
+            fit=fit,
+            marker_area_override=marker_area,
+            camera_id=camera_id if native else None,
+            modes=eval_cases.resolve_modes(modes),
+            rotate_modes=True,
         )
-        try:
-            fps = float(metadata.get("requested_fps") or 0.0)
-        except (TypeError, ValueError):
-            fps = 0.0
-        if not math.isfinite(fps) or fps <= 0:
-            try:
-                fps = float(probe.get("fps") or FPS_TARGETS[0])
-            except (TypeError, ValueError):
-                fps = float(FPS_TARGETS[0])
-        if not math.isfinite(fps) or fps <= 0:
-            fps = float(FPS_TARGETS[0])
-        targets = video_fixtures.target_resolutions(
-            metadata, max_size=probe["resolution"]
+    except CaseDiscoveryError as exc:
+        raise BenchmarkError(str(exc)) from exc
+    cases = discovery.cases
+    if not native and camera_id is not None:
+        cases = tuple(
+            case for case in cases if case.camera_id == str(camera_id)
         )
-        if not targets:
-            raise BenchmarkError(
-                f"{Path(video).name} has no eligible resolutions >= "
-                f"{MIN_WIDTH}x{MIN_HEIGHT} at or below {source_resolution}"
-            )
-        for target in targets:
-            resolution = video_fixtures.format_resolution(target)
-            fps_value = float(fps)
-            offset = combo % len(MODES)
-            rotated = list(MODES[offset:]) + list(MODES[:offset])
-            for mode, flags in rotated:
-                runs.append(
-                    RunSpec(
-                        mode,
-                        resolution,
-                        fps_value,
-                        tuple(flags),
-                        video=str(video),
-                        video_fps=fps_value,
-                        source_resolution=source_resolution,
-                        camera_id=video_camera_id or None,
-                        fit=fit,
-                        marker_area=clip_marker_area,
-                    )
-                )
-            combo += 1
-    if not runs:
+    if not cases:
         raise BenchmarkError(
-            "no eligible video runs were found in the video folder"
+            "no eligible video runs (check --camera-id and cached variants; "
+            "create variants with video_detection_test.py --all-resolutions)"
         )
-    return runs
+    return [
+        RunSpec(
+            case.mode,
+            case.target,
+            float(case.video_fps),
+            tuple(case.flags),
+            video=str(case.replay or case.video),
+            video_fps=float(case.video_fps),
+            source_resolution=video_fixtures.format_resolution(
+                case.source_resolution if native else case.target_size
+            ),
+            camera_id=case.camera_id or None,
+            fit=case.fit,
+            marker_area=case.marker_area,
+        )
+        for case in cases
+    ]
 
 
 def build_argv(
@@ -785,7 +812,7 @@ class CsvWriter:
         self.handle.close()
 
 
-class BenchmarkUI:
+class BenchmarkUI(LiveProgress):
     """pytest-like progress output using only the standard library."""
 
     def __init__(
@@ -793,94 +820,28 @@ class BenchmarkUI:
         stream=None,
         measure_seconds=MEASURE_SECONDS,
         calibration_timeout=CALIBRATION_TIMEOUT_SECONDS,
+        clock=time.monotonic,
     ):
-        self.stream = stream if stream is not None else sys.stdout
-        try:
-            self.tty = bool(self.stream.isatty())
-        except (AttributeError, ValueError):
-            self.tty = False
+        super().__init__(stream=stream, clock=clock)
         self.measure_seconds = float(measure_seconds)
         self.calibration_timeout = float(calibration_timeout)
-        self.total = 0
-        self.start_time = None
-        self.current = None
-        self.last_render = 0.0
-        self.block_active = False
-        self.block_lines = 0
-
-    def _write(self, text):
-        self.stream.write(text)
-        try:
-            self.stream.flush()
-        except (AttributeError, ValueError):
-            pass
-
-    def _interval(self):
-        return 0.5 if self.tty else 5.0
 
     def announce(self, total):
         self.total = total
-        self.start_time = time.monotonic()
+        self.start_time = self.clock()
         self._write("VisionGraph Realtime Benchmark\n")
         self._write(f"collected {total} runs\n")
 
     def begin_run(self, index, total, run):
-        self.total = total
-        self.current = (index, run)
-        self.last_render = 0.0
-        self.render(None, force=True)
-
-    def tick(self, state):
-        self.render(state, force=False)
-
-    def render(self, state, force=False):
-        if self.current is None:
-            return
-        now = time.monotonic()
-        if not force and now - self.last_render < self._interval():
-            return
-        self.last_render = now
-        index, run = self.current
-        if self.tty:
-            lines = [
-                self._progress_line(index, state, now),
-                self._stage_line(index, run, state, now),
-            ]
-            self._render_live(lines)
-        else:
-            self._write(self._stage_line(index, run, state, now) + "\n")
+        self._begin(index, total, run)
 
     def finish_run(self, index, total, row):
-        if self.tty:
-            self._clear_live()
-        self.current = None
-        self.last_render = 0.0
-        self._write(self._result_line(index, total, row) + "\n")
+        self._finish(index, total, row)
 
     def summary(self, rows):
         passed = sum(1 for row in rows if row.get("status") == "PASS")
         failed = len(rows) - passed
-        elapsed = time.monotonic() - self.start_time if self.start_time else 0.0
-        self._write(
-            "=" * 16
-            + f" {passed} passed, {failed} failed in {_format_summary(elapsed)} "
-            + "=" * 16
-            + "\n"
-        )
-
-    def _progress_line(self, index, state, now):
-        completed = index - 1
-        fraction = self._run_fraction(state, now)
-        overall = (completed + fraction) / self.total if self.total else 0.0
-        percent = int(overall * 100)
-        filled = int(round(overall * 10))
-        bar = "\u2588" * filled + "\u2591" * (10 - filled)
-        elapsed = now - self.start_time if self.start_time else 0.0
-        eta = elapsed / overall - elapsed if overall > 0 else 0.0
-        return (
-            f"[{bar}] {percent:3d}% {index}/{self.total} "
-            f"elapsed {_format_clock(elapsed)} ETA {_format_clock(eta)}"
-        )
+        self._write(self._summary_line(passed, failed))
 
     def _stage_line(self, index, run, state, now):
         prefix = f"[{index}/{self.total}] {run.mode} {run.resolution} @{run.fps}fps:"
@@ -904,7 +865,7 @@ class BenchmarkUI:
             )
         return f"FAIL {label} {row.get('failure_reason', '')}"
 
-    def _run_fraction(self, state, now):
+    def _fraction(self, state, now):
         if state is None:
             return 0.0
         if state.measuring and state.measured_start is not None:
@@ -922,117 +883,107 @@ class BenchmarkUI:
             )
         return 0.0
 
-    def _render_live(self, lines):
-        if self.block_active:
-            self._write(f"\x1b[{self.block_lines}A")
-        for line in lines:
-            self._write("\x1b[2K" + line + "\n")
-        self.block_lines = len(lines)
-        self.block_active = True
 
-    def _clear_live(self):
-        if not self.block_active:
-            return
-        self._write(f"\x1b[{self.block_lines}A")
-        for _ in range(self.block_lines):
-            self._write("\x1b[2K\n")
-        self._write(f"\x1b[{self.block_lines}A")
-        self.block_active = False
-        self.block_lines = 0
+_format_clock = format_clock
+_format_summary = format_summary
 
 
-def _format_clock(seconds):
-    seconds = max(0, int(seconds))
-    return f"{seconds // 60:02d}:{seconds % 60:02d}"
-
-
-def _format_summary(seconds):
-    seconds = max(0, int(seconds))
-    return f"{seconds // 60}m{seconds % 60:02d}s"
-
-
-_PATCHES = []
+_PATCHES = None
 
 
 def install_instrumentation(recorder):
     """Wrap the live classes/functions once; safe to call repeatedly."""
-    if _PATCHES:
+    global _PATCHES
+    if _PATCHES is not None and _PATCHES.installed:
         return
 
-    def patch(owner, name, dispatch):
-        original = getattr(owner, name)
-        if getattr(original, "_benchmark_wrapped", False):
-            return
+    def make_wrapper(dispatch):
+        def build(original):
+            def wrapper(*args, **kwargs):
+                return dispatch(original, *args, **kwargs)
 
-        def wrapper(*args, **kwargs):
-            return dispatch(original, *args, **kwargs)
+            wrapper._benchmark_wrapped = True
+            return wrapper
 
-        wrapper._benchmark_wrapped = True
-        wrapper.__wrapped__ = original
-        setattr(owner, name, wrapper)
-        _PATCHES.append((owner, name, original))
+        return build
 
-    patch(
+    patches = ScopedPatches()
+    patches.add(
         pipeline.VisionPipeline,
         "step",
-        lambda original, *a, **k: recorder.step_call(original, *a, **k),
+        make_wrapper(lambda original, *a, **k: recorder.step_call(original, *a, **k)),
     )
-    patch(
+    patches.add(
         pipeline.VisionPipeline,
         "finish_bootstrap",
-        lambda original, *a, **k: recorder.finish_bootstrap_call(original, *a, **k),
+        make_wrapper(
+            lambda original, *a, **k: recorder.finish_bootstrap_call(
+                original, *a, **k
+            )
+        ),
     )
-    patch(
+    patches.add(
         ArucoMarkerDetector,
         "detect",
-        lambda original, *a, **k: recorder.detect_call(original, *a, **k),
+        make_wrapper(
+            lambda original, *a, **k: recorder.detect_call(original, *a, **k)
+        ),
     )
-    patch(
+    patches.add(
         ArucoMarkerDetector,
         "_detect_aruco",
-        lambda original, *a, **k: recorder.aruco_call(original, *a, **k),
+        make_wrapper(
+            lambda original, *a, **k: recorder.aruco_call(original, *a, **k)
+        ),
     )
-    patch(
+    patches.add(
         MarkerTracker,
         "update",
-        lambda original, *a, **k: recorder.tracker_call(original, *a, **k),
+        make_wrapper(
+            lambda original, *a, **k: recorder.tracker_call(original, *a, **k)
+        ),
     )
-    patch(
+    patches.add(
         PoseEstimator,
         "update",
-        lambda original, *a, **k: recorder.pose_call(original, *a, **k),
+        make_wrapper(lambda original, *a, **k: recorder.pose_call(original, *a, **k)),
     )
-    patch(
+    patches.add(
         visiongraph,
         "_publish_vision_step",
-        lambda original, *a, **k: recorder.sink_call(original, *a, **k),
+        make_wrapper(lambda original, *a, **k: recorder.sink_call(original, *a, **k)),
     )
-    patch(
+    patches.add(
         sources.MjpegSource,
         "read",
-        lambda original, *a, **k: recorder.read_call(original, *a, **k),
+        make_wrapper(lambda original, *a, **k: recorder.read_call(original, *a, **k)),
     )
-    patch(
+    patches.add(
         sources.H264WebSocketSource,
         "read",
-        lambda original, *a, **k: recorder.read_call(original, *a, **k),
+        make_wrapper(lambda original, *a, **k: recorder.read_call(original, *a, **k)),
     )
-    patch(
+    patches.add(
         sources.DownscaleSource,
         "read",
-        lambda original, *a, **k: recorder.read_call(original, *a, **k),
+        make_wrapper(lambda original, *a, **k: recorder.read_call(original, *a, **k)),
     )
-    patch(
+    patches.add(
         video_fixtures,
         "resize_frame",
-        lambda original, *a, **k: recorder.resize_call(original, *a, **k),
+        make_wrapper(
+            lambda original, *a, **k: recorder.resize_call(original, *a, **k)
+        ),
     )
+    patches.install()
+    _PATCHES = patches
 
 
 def uninstall_instrumentation():
-    while _PATCHES:
-        owner, name, original = _PATCHES.pop()
-        setattr(owner, name, original)
+    global _PATCHES
+    if _PATCHES is not None:
+        _PATCHES.uninstall()
+        _PATCHES = None
 
 
 def run_matrix(
@@ -1091,6 +1042,8 @@ def run_matrix(
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.output is None:
+        args.output = default_output()
     if (
         not math.isfinite(float(args.measure_video_seconds))
         or float(args.measure_video_seconds) <= 0
@@ -1107,6 +1060,8 @@ def main(argv=None):
                 fit=args.fit,
                 camera_id=args.camera_id,
                 marker_area=args.marker_area,
+                modes=args.mode,
+                native=args.native,
             )
         except (video_fixtures.VideoFixtureError, BenchmarkError) as exc:
             parser.error(str(exc))
@@ -1128,7 +1083,13 @@ def main(argv=None):
             camera, resolutions = select_target_camera(args, parser)
         except BenchmarkError as exc:
             parser.error(str(exc))
-        runs = build_run_matrix(resolutions)
+        selected = eval_cases.resolve_modes(args.mode)
+        runs = build_run_matrix(
+            resolutions,
+            modes=tuple(
+                (name, eval_cases.mode_spec(name).flags) for name in selected
+            ),
+        )
         camera_id = str(camera["id"])
         hub_url = args.hub_url
 

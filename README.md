@@ -153,7 +153,9 @@ python benchmark.py --camera-id 2 --marker-area 210x297 \
 ```
 
 Rows are appended to the CSV as each run finishes (default
-`/sdcard/Download/visiongraph_benchmark.csv`), and progress, PASS/FAIL lines,
+`/sdcard/Download/visiongraph_benchmark.csv` on the phone,
+`visiongraph_benchmark.csv` in the current folder elsewhere, so no explicit
+path is needed on a PC or server), and progress, PASS/FAIL lines,
 and a summary are printed with only the standard library. The CSV keeps
 `source=camera|video` and adds `stream_source=h264|mjpeg|video`.
 `--calibration-timeout` (default 60 seconds) bounds how long a run may spend
@@ -264,20 +266,40 @@ For performance, add `--video` to `benchmark.py`:
 
 ```
 python benchmark.py --video [--marker-area 210x297] \
-  [--video-dir videos] [--camera-id 2] [--fit crop|pad|stretch] [--measure-video-seconds 10]
+  [--video-dir videos] [--camera-id 2] [--fit pad|crop|stretch] [--measure-video-seconds 10]
 ```
 
-It scans the folder (an absent or empty folder exits with an error), runs every
-clip through every eligible sidecar resolution and detection mode using the
-sidecar marker area (`--marker-area` overrides it), and measures the pipeline in
-wall time over a fixed window of video seconds after calibration. Pipeline
-timestamps advance deterministically with the video frame clock. `--fit crop`
-(default) center-crops to the target aspect ratio before resizing; `--fit
-stretch` resizes without cropping; `--fit pad` preserves the source aspect ratio
-and pads the remaining border with black so no corner markers are cut off.
+It scans the folder (an absent or empty folder exits with an error) and runs
+every clip at every cached-variant resolution and detection mode (restrict
+with `--mode geometric`) using the sidecar marker area (`--marker-area`
+overrides it), measuring the pipeline in wall time over a fixed window of
+video seconds after calibration. By default each run replays the cached
+downscaled variant for its target resolution, simulating a camera delivering
+that resolution directly, frame by frame faster than real time; `--native`
+instead decodes the native clip and resizes every frame, including that
+resize cost in the timings. Pipeline
+timestamps advance deterministically with the video frame clock. `--fit pad` (default) preserves the source aspect ratio and pads the
+remaining border with black so no corner markers are cut off; `--fit crop`
+center-crops to the target aspect ratio before resizing, which can cut
+markers out; `--fit stretch` resizes without cropping.
 `visiongraph.py --source video --video PATH
-[--res WxH] [--fit crop|pad|stretch]` replays a single clip using its sidecar marker
+[--res WxH] [--fit pad|crop|stretch]` replays a single clip using its sidecar marker
 area unless `--marker-area` is supplied.
+
+The two commands share an evaluation engine (the `evaluation/` package: mode
+definitions, recorded-video case discovery, progress rendering, scoped
+instrumentation patching, and direct replay observations) but stay separate
+tools with separate meanings and defaults: `video_detection_test.py` is the
+correctness gate (pad fit, 5s window, cached-variant replay, pass/fail exit
+code), while `benchmark.py` is the performance tool (pad fit, 10s window,
+live camera support, timing CSV through the real `visiongraph.py` path,
+cached-variant replay in video mode, `--native` for resize timing). `evaluate.py` is one front
+door for both: `python evaluate.py check --mode geometric` runs the detection
+gate and `python evaluate.py bench --video` runs the benchmark, passing the
+remaining arguments to that tool unchanged. `python evaluate.py both
+--mode geometric` runs check first and bench only if check passes (never in
+parallel, so timings stay clean); arguments after `--` go to bench. The
+original commands keep working.
 
 ## Remote Server Runs
 

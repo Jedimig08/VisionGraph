@@ -35,7 +35,25 @@ class ParserTests(unittest.TestCase):
         )
         self.assertTrue(args.video)
         self.assertEqual(args.video_dir, "/tmp/videos")
-        self.assertEqual(args.fit, "crop")
+        self.assertEqual(args.fit, "pad")
+
+    def test_default_output_falls_back_to_local_file_off_phone(self):
+        with mock.patch.object(
+            benchmark.Path, "is_dir", return_value=False
+        ):
+            self.assertEqual(
+                benchmark.default_output(), benchmark.LOCAL_OUTPUT
+            )
+        with mock.patch.object(benchmark.Path, "is_dir", return_value=True):
+            self.assertEqual(
+                benchmark.default_output(), benchmark.DEFAULT_OUTPUT
+            )
+
+    def test_mode_defaults_to_all_and_accepts_geometric(self):
+        parser = benchmark.build_parser()
+        self.assertIsNone(parser.parse_args(["--video"]).mode)
+        args = parser.parse_args(["--video", "--mode", "geometric"])
+        self.assertEqual(args.mode, ["geometric"])
 
     def test_marker_area_is_optional_at_parser_level(self):
         args = benchmark.build_parser().parse_args(["--camera-id", "2"])
@@ -71,7 +89,7 @@ class ParserTests(unittest.TestCase):
         args = benchmark.build_parser().parse_args(
             ["--camera-id", "2", "--marker-area", "210x297"]
         )
-        self.assertEqual(args.output, benchmark.DEFAULT_OUTPUT)
+        self.assertIsNone(args.output)
         self.assertEqual(
             args.calibration_timeout, benchmark.CALIBRATION_TIMEOUT_SECONDS
         )
@@ -544,7 +562,7 @@ class VideoMatrixTests(unittest.TestCase):
                 return_value={"resolution": (1280, 720), "fps": 15.0},
             ):
                 runs = benchmark.build_video_run_matrix(
-                    [video], fit="stretch"
+                    [video], fit="stretch", native=True
                 )
         self.assertEqual(len(runs), 2 * 3)
         self.assertEqual(
@@ -572,7 +590,7 @@ class VideoMatrixTests(unittest.TestCase):
         ), mock.patch.object(
             benchmark.video_fixtures,
             "probe_video",
-            return_value={"resolution": (640, 480)},
+            return_value={"resolution": (640, 480), "fps": 15.0},
         ):
             with self.assertRaisesRegex(benchmark.BenchmarkError, "no eligible"):
                 benchmark.build_video_run_matrix(
@@ -589,10 +607,10 @@ class VideoMatrixTests(unittest.TestCase):
         ), mock.patch.object(
             benchmark.video_fixtures,
             "probe_video",
-            return_value={"resolution": (640, 480)},
+            return_value={"resolution": (640, 480), "fps": 15.0},
         ):
             with self.assertRaisesRegex(benchmark.BenchmarkError, "no eligible"):
-                benchmark.build_video_run_matrix(["clip.avi"])
+                benchmark.build_video_run_matrix(["clip.avi"], native=True)
 
     def test_video_matrix_uses_sidecar_marker_area_or_override(self):
         metadata = {
@@ -871,6 +889,8 @@ class MainWiringTests(unittest.TestCase):
             fit="stretch",
             camera_id="2",
             marker_area=(210.0, 297.0),
+            modes=None,
+            native=False,
         )
         self.assertEqual(captured["camera_id"], "2")
         self.assertEqual(len(captured["runs"]), 1)
@@ -921,7 +941,7 @@ class MainWiringTests(unittest.TestCase):
                 )
         self.assertEqual(result, 0)
         build_matrix.assert_called_once_with(
-            [video], fit="crop", camera_id=None, marker_area=None
+            [video], fit="pad", camera_id=None, marker_area=None, modes=None, native=False
         )
 
     def test_main_live_requires_camera_id(self):

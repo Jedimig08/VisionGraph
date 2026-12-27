@@ -92,8 +92,8 @@ def build_parser():
     parser.add_argument(
         "--fit",
         choices=video_fixtures.FIT_MODES,
-        default="crop",
-        help="how to adapt a recorded video to --res (default crop)",
+        default="pad",
+        help="how to adapt a recorded video to --res (default pad)",
     )
     parser.add_argument("--sink", choices=["render", "json"], default="render")
     parser.add_argument("--output", help="state file for --sink json")
