@@ -27,8 +27,8 @@ SENTINEL_ORDER = (0, 1, 3, 2)
 # Check one sentinel corner every this many frames, rotating the corner
 # each check. The board does not move frame to frame, so checking every
 # frame only burns detection time; at 30fps this still notices movement
-# within a few frames and cycles all four corners in under a second.
-SENTINEL_CHECK_INTERVAL_FRAMES = 5
+# within about half a second and cycles all four corners in ~2 seconds.
+SENTINEL_CHECK_INTERVAL_FRAMES = 15
 SENTINEL_FULL_CHECK_FRAMES = 3
 PRIOR_MISS_LIMIT = 5
 
