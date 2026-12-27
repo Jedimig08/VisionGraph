@@ -221,8 +221,8 @@ def build_parser():
     )
     parser.add_argument(
         "--table-style",
-        default="grid",
-        help="tabulate table format for the results table (default grid)",
+        default="github",
+        help="tabulate table format for the results table (default github)",
     )
     parser.add_argument(
         "--table-mode",
@@ -960,7 +960,7 @@ class BenchmarkUI(LiveProgress):
         measure_seconds=MEASURE_SECONDS,
         calibration_timeout=CALIBRATION_TIMEOUT_SECONDS,
         clock=time.monotonic,
-        table_style="grid",
+        table_style="github",
         table_reverse=False,
         table_mode="both",
     ):
