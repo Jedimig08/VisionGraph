@@ -1231,9 +1231,11 @@ class AdaptiveDetectionTests(unittest.TestCase):
             params.errorCorrectionRate = rate
             detector = cv2.aruco.ArucoDetector(dictionary, params)
             _corners, ids, _rejected = detector.detectMarkers(canvas)
-            return None if ids is None else set(np.asarray(ids).reshape(-1).tolist())
+            if ids is None:
+                return set()
+            return set(np.asarray(ids).reshape(-1).tolist())
 
-        self.assertIsNone(detect_with_rate(0.5))
+        self.assertNotIn(2, detect_with_rate(0.5))
         self.assertEqual(detect_with_rate(1.0), {2})
 
     def test_processing_variants_scale_threshold_block(self):

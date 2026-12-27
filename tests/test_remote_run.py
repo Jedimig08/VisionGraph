@@ -131,11 +131,13 @@ class CommandBuilderTests(unittest.TestCase):
         for pattern in (".git", ".venv", "videos", "__pycache__"):
             self.assertIn(pattern, code)
         self.assertEqual(code[-1], "zetoserver:~/VisionGraph/")
-        self.assertTrue(code[-2].endswith("/VisionGraph/"))
+        self.assertEqual(code[-2], str(remote_run.REPO_ROOT) + "/")
 
         videos = remote_run.build_rsync_command(args, videos=True)
         self.assertNotIn("--exclude", videos)
-        self.assertTrue(videos[-2].endswith("/VisionGraph/videos/"))
+        self.assertEqual(
+            videos[-2], str(remote_run.REPO_ROOT / "videos") + "/"
+        )
         self.assertEqual(videos[-1], "zetoserver:~/VisionGraph/videos/")
 
     def test_identity_is_passed_to_ssh_and_rsync(self):
