@@ -145,7 +145,17 @@ class ParserAndModeTests(unittest.TestCase):
             ["--res", "640x480", "--all-cached"]
         )
         self.assertTrue(args.all_cached)
+        self.assertFalse(args.all_resolutions)
         self.assertEqual(args.res, ["640x480"])
+        args = video_detection_test.build_parser().parse_args(
+            ["--all-resolutions"]
+        )
+        self.assertTrue(args.all_resolutions)
+        self.assertFalse(args.all_cached)
+        with self.assertRaises(SystemExit):
+            video_detection_test.build_parser().parse_args(
+                ["--all-cached", "--all-resolutions"]
+            )
 
     def test_modes_all_expands_to_every_mode(self):
         args = video_detection_test.build_parser().parse_args(
@@ -683,6 +693,8 @@ class RunAllTests(unittest.TestCase):
 
         self.assertEqual(code, 0)
         self.assertEqual(len(calls), 6)
+        self.assertIn("Coverage: cached variants only", output.getvalue())
+        self.assertIn("--all-resolutions", output.getvalue())
         self.assertIn("collected 6 cases", output.getvalue())
         native_calls = [call for call in calls if call["target"] == (640, 480)]
         cached_calls = [call for call in calls if call["target"] == (320, 240)]
@@ -740,6 +752,50 @@ class RunAllTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], (320, 240))
         self.assertEqual(calls[0][2], "crop")
+
+    def test_run_all_all_resolutions_uses_advertised_targets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.make_fixture(directory)
+            args = SimpleNamespace(
+                video_dir=directory,
+                marker_area=None,
+                res=None,
+                all_cached=False,
+                all_resolutions=True,
+                modes=("previous",),
+                fit="pad",
+                max_frames=None,
+                min_coverage=0.8,
+                measure_video_seconds=0.2,
+            )
+            calls = []
+
+            def fake_run_case(
+                video, target, mode, marker_area, fit="pad", replay=None, **kwargs
+            ):
+                calls.append((target, replay))
+                return {
+                    "passed": True,
+                    "reasons": [],
+                    "mode": mode,
+                    "target": video_fixtures.format_resolution(target),
+                    "live_frames": 1,
+                    "calibrated_ratio": 1.0,
+                    "marker4_ratio": 1.0,
+                    "valid_ratio": 1.0,
+                    "measured_video_seconds": 0.2,
+                    "wall_seconds": 0.1,
+                }
+
+            with mock.patch.object(
+                video_detection_test, "run_case", side_effect=fake_run_case
+            ), redirect_stdout(io.StringIO()) as output:
+                code = video_detection_test.run_all(args)
+
+        self.assertEqual(code, 0)
+        self.assertTrue(calls)
+        self.assertTrue(all(replay is None for _, replay in calls))
+        self.assertNotIn("Coverage: cached variants only", output.getvalue())
 
     def test_run_all_all_cached_rejects_invalid_cache_before_running_cases(self):
         with tempfile.TemporaryDirectory() as directory:

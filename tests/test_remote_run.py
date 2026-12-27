@@ -86,6 +86,13 @@ class CommandBuilderTests(unittest.TestCase):
         self.assertTrue(
             command.endswith("video_detection_test.py --all-cached")
         )
+        command = remote_run.build_remote_run_command(
+            args, "detection", ["--all-resolutions"]
+        )
+        self.assertTrue(
+            command.endswith("video_detection_test.py --all-resolutions")
+        )
+        self.assertNotIn("--all-cached", command)
 
     def test_benchmark_remote_command_adds_video_and_output(self):
         args = self.make_args()

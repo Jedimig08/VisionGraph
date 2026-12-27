@@ -220,7 +220,10 @@ Run the functional detection checks over clips in the folder. With only
 clip plus every valid cached variant in `videos/.downscaled/`, using each
 variant's baked-in fit and never creating or repairing cache files. Combine
 `--res` with `--all-cached` to filter the native/cached targets by resolution.
-Use
+This default is intentionally reduced coverage: advertised resolutions without
+an existing cached variant are not tested, and the command prints that coverage
+note before running. Use `--all-resolutions` for the full eligible-resolution
+matrix, creating cached variants when needed. Use
 `--modes all` (or list `previous`, `previous-with-ROI`, and `geometric`
 individually) to select detection modes. `--fit pad` is the default for variants
 created by `--res`, preserving the source aspect ratio with black borders so
@@ -228,7 +231,7 @@ corner markers are not cut off. The marker area comes from each clip's sidecar
 by default; `--marker-area` overrides it for every clip:
 
 ```
-python video_detection_test.py [--res 640x480 960x720] [--all-cached] \
+python video_detection_test.py [--res 640x480 960x720] [--all-cached|--all-resolutions] \
   [--marker-area 600x400] [--modes all] \
   [--fit pad|crop|stretch] [--measure-video-seconds 5]
 ```

@@ -219,6 +219,7 @@ def build_remote_run_command(args, action, forward):
         if not (
             _has_option(forward, "--res")
             or _has_option(forward, "--all-cached")
+            or _has_option(forward, "--all-resolutions")
         ):
             forward = ["--all-cached", *forward]
     forwarded = " ".join(shlex.quote(token) for token in forward)

@@ -1,7 +1,7 @@
 """Functional detection checks over local video fixtures.
 
 For every clip in the video folder and every eligible advertised resolution, run
-all three detection modes for an 8 second video-time window after calibration
+all three detection modes for a 5 second video-time window after calibration
 and report whether calibration, marker ``4`` tracking, pose validity, and the
 mode-specific ROI invariants held.  Progress redraws live in a terminal and is
 flushed periodically when piped.  No timing values are asserted; use
@@ -274,12 +274,21 @@ def build_parser():
             "when combined with --all-cached, filter cached targets"
         ),
     )
-    parser.add_argument(
+    target_group = parser.add_mutually_exclusive_group()
+    target_group.add_argument(
         "--all-cached",
         action="store_true",
         help=(
             "run the native clip and every valid cached downscaled variant; "
-            "do not create or repair variants"
+            "do not create or repair variants (default when --res is omitted)"
+        ),
+    )
+    target_group.add_argument(
+        "--all-resolutions",
+        action="store_true",
+        help=(
+            "run every eligible advertised resolution, creating cached "
+            "variants when needed; use this for full resolution coverage"
         ),
     )
     parser.add_argument(
@@ -703,7 +712,15 @@ def run_case(
 
 def run_all(args):
     res_values = getattr(args, "res", None)
-    all_cached = getattr(args, "all_cached", False) or res_values is None
+    all_resolutions = getattr(args, "all_resolutions", False)
+    all_cached = (
+        getattr(args, "all_cached", False)
+        or (res_values is None and not all_resolutions)
+    )
+    if all_cached and all_resolutions:
+        raise DetectionTestError(
+            "--all-cached and --all-resolutions cannot be combined"
+        )
 
     modes = _resolve_modes(getattr(args, "modes", None))
     fit = getattr(args, "fit", "pad")
@@ -716,6 +733,12 @@ def run_all(args):
         getattr(args, "measure_video_seconds", MEASURE_VIDEO_SECONDS)
     )
     video_headers = []
+    if all_cached:
+        video_headers.append(
+            "Coverage: cached variants only (native clip plus existing "
+            "downscaled variants); advertised resolutions without a cached "
+            "variant are not tested. Use --all-resolutions for full coverage."
+        )
     cases = []
     for video in videos:
         metadata = video_fixtures.load_metadata(video)
@@ -727,7 +750,13 @@ def run_all(args):
             # Include the native clip even when it is below the normal --res
             # eligibility floor. Cached variants keep their baked-in fit.
             targets = [(probe["resolution"], video, fit)]
-            for variant in video_fixtures.cached_variants(video):
+            variants = video_fixtures.cached_variants(video)
+            if not variants and res_filter is None:
+                video_headers.append(
+                    f"Warning: {video.name} has no cached variants, so only "
+                    "the native resolution will be tested."
+                )
+            for variant in variants:
                 targets.append((variant.target_size, variant.path, variant.fit))
             if res_filter is not None:
                 targets = [
