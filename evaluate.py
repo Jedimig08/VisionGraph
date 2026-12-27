@@ -234,7 +234,7 @@ def build_parser():
     parser.add_argument(
         "--table-reverse",
         action="store_true",
-        help="sort the results table best to worst instead of worst to best",
+        help="sort the results table worst to best instead of best to worst",
     )
     parser.add_argument("--hub-url", help="CommandHub base URL (skips mDNS)")
     parser.add_argument(
@@ -994,7 +994,7 @@ class BenchmarkUI(LiveProgress):
 
     def _table(self, rows):
         ordered = sorted(
-            rows, key=lambda r: r["achieved_fps"], reverse=self.table_reverse
+            rows, key=lambda r: r["achieved_fps"], reverse=not self.table_reverse
         )
         bench = [
             ("mode", lambda r: r["mode"]),
