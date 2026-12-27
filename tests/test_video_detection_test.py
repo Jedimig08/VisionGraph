@@ -141,24 +141,24 @@ class ParserAndModeTests(unittest.TestCase):
                 ["--res", "640x480"]
             )
         args = video_detection_test.build_parser().parse_args(
-            ["--modes", "previous"]
+            ["--mode", "previous"]
         )
         self.assertFalse(args.all_cached)
         self.assertIsNone(args.res)
         self.assertEqual(args.modes, ["previous"])
         args = video_detection_test.build_parser().parse_args(
-            ["--all-cached", "--modes", "previous"]
+            ["--all-cached", "--mode", "previous"]
         )
         self.assertTrue(args.all_cached)
         self.assertIsNone(args.res)
         args = video_detection_test.build_parser().parse_args(
-            ["--res", "640x480", "--all-cached", "--modes", "previous"]
+            ["--res", "640x480", "--all-cached", "--mode", "previous"]
         )
         self.assertTrue(args.all_cached)
         self.assertFalse(args.all_resolutions)
         self.assertEqual(args.res, ["640x480"])
         args = video_detection_test.build_parser().parse_args(
-            ["--all-resolutions", "--modes", "previous"]
+            ["--all-resolutions", "--mode", "previous"]
         )
         self.assertTrue(args.all_resolutions)
         self.assertFalse(args.all_cached)
@@ -167,14 +167,14 @@ class ParserAndModeTests(unittest.TestCase):
                 [
                     "--all-cached",
                     "--all-resolutions",
-                    "--modes",
+                    "--mode",
                     "previous",
                 ]
             )
 
     def test_modes_all_expands_to_every_mode(self):
         args = video_detection_test.build_parser().parse_args(
-            ["--res", "640x480", "--modes", "all"]
+            ["--res", "640x480", "--mode", "all"]
         )
         self.assertEqual(
             video_detection_test._resolve_modes(args.modes),
@@ -185,7 +185,7 @@ class ParserAndModeTests(unittest.TestCase):
 
     def test_measure_video_seconds_default_and_validation(self):
         args = video_detection_test.build_parser().parse_args(
-            ["--res", "640x480", "--modes", "previous"]
+            ["--res", "640x480", "--mode", "previous"]
         )
         self.assertEqual(args.measure_video_seconds, 5.0)
         self.assertEqual(
@@ -201,7 +201,7 @@ class ParserAndModeTests(unittest.TestCase):
                 [
                     "--res",
                     "640x480",
-                    "--modes",
+                    "--mode",
                     "previous",
                     "--measure-video-seconds",
                     "0",
@@ -859,7 +859,7 @@ class RunAllTests(unittest.TestCase):
                         "600x400",
                         "--res",
                         "640x480",
-                        "--modes",
+                        "--mode",
                         "previous",
                     ]
                 ),
@@ -876,7 +876,7 @@ class RunAllTests(unittest.TestCase):
                         "600x400",
                         "--res",
                         "bad",
-                        "--modes",
+                        "--mode",
                         "previous",
                     ]
                 ),
@@ -891,7 +891,7 @@ class RunAllTests(unittest.TestCase):
                         "600x400",
                         "--res",
                         "640x480",
-                        "--modes",
+                        "--mode",
                         "previous",
                         "--min-coverage",
                         "2",

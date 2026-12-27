@@ -213,8 +213,8 @@ It tests each advertised resolution, pauses and restarts the phone viewer,
 checks for black frames, and writes a JSON report to
 `phone_resolution_probe.json` in the current directory.
 
-Run the functional detection checks over clips in the folder. `--modes` is
-required; with only `--modes`, the command defaults to `--all-cached`.
+Run the functional detection checks over clips in the folder. `--mode` is
+required; with only `--mode`, the command defaults to `--all-cached`.
 `--res` limits replay to eligible advertised resolutions
 (`>=640x480` and no larger than the recording). `--all-cached` runs the native
 clip plus valid cached variants in `videos/.downscaled/` that match `--fit`,
@@ -224,7 +224,7 @@ This default is intentionally reduced coverage: advertised resolutions without
 an existing cached variant are not tested, and the command prints that coverage
 note before running. Use `--all-resolutions` for the full eligible-resolution
 matrix, creating cached variants when needed. Use
-`--modes all` (or list `previous`, `previous-with-ROI`, and `geometric`
+`--mode all` (or list `previous`, `previous-with-ROI`, and `geometric`
 individually) to select detection modes. `--fit pad` is the default. It is used
 for both newly created `--res` variants and cached variants selected by
 `--all-cached`, preserving the source aspect ratio with black borders so
@@ -232,7 +232,7 @@ corner markers are not cut off. The marker area comes from each clip's sidecar
 by default; `--marker-area` overrides it for every clip:
 
 ```
-python video_detection_test.py --modes all \
+python video_detection_test.py --mode all \
   [--res 640x480 960x720] [--all-cached|--all-resolutions] \
   [--marker-area 600x400] \
   [--fit pad|crop|stretch] [--measure-video-seconds 5]

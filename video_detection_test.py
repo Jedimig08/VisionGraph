@@ -292,11 +292,12 @@ def build_parser():
         ),
     )
     parser.add_argument(
-        "--modes",
+        "--mode",
         nargs="+",
         choices=DEFAULT_MODES + ("all",),
+        dest="modes",
         required=True,
-        help="detection modes to run; 'all' selects all three",
+        help="detection mode(s) to run; 'all' selects all three",
     )
     parser.add_argument(
         "--fit",
@@ -357,7 +358,7 @@ def _resolve_modes(values):
     values = tuple(values)
     if "all" in values:
         if len(values) != 1:
-            raise DetectionTestError("--modes all cannot be combined with other modes")
+            raise DetectionTestError("--mode all cannot be combined with other modes")
         return DEFAULT_MODES
     unknown = set(values) - set(DEFAULT_MODES)
     if unknown:

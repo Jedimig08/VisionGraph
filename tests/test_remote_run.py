@@ -72,12 +72,12 @@ class CommandBuilderTests(unittest.TestCase):
         command = remote_run.build_remote_run_command(
             args,
             "detection",
-            ["--res", "640x480", "--modes", "previous", "geometric"],
+            ["--res", "640x480", "--mode", "previous", "geometric"],
         )
         self.assertEqual(
             command,
             "cd $HOME/VisionGraph && .venv/bin/python "
-            "video_detection_test.py --res 640x480 --modes previous geometric",
+            "video_detection_test.py --res 640x480 --mode previous geometric",
         )
 
     def test_detection_remote_command_defaults_to_all_cached(self):
