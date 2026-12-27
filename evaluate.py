@@ -14,6 +14,7 @@ import contextlib
 import csv
 import math
 import os
+import shutil
 import statistics
 import sys
 import tempfile
@@ -221,8 +222,8 @@ def build_parser():
     )
     parser.add_argument(
         "--table-style",
-        default="github",
-        help="tabulate table format for the results table (default github)",
+        default="simple",
+        help="tabulate table format for the results table (default simple)",
     )
     parser.add_argument(
         "--table-mode",
@@ -960,14 +961,16 @@ class BenchmarkUI(LiveProgress):
         measure_seconds=MEASURE_SECONDS,
         calibration_timeout=CALIBRATION_TIMEOUT_SECONDS,
         clock=time.monotonic,
-        table_style="github",
+        table_style="simple",
         table_reverse=False,
         table_mode="both",
+        terminal_width=None,
     ):
         super().__init__(stream=stream, clock=clock)
         self.table_style = table_style
         self.table_reverse = table_reverse
         self.table_mode = table_mode
+        self.terminal_width = terminal_width
         self.measure_seconds = float(measure_seconds)
         self.calibration_timeout = float(calibration_timeout)
 
@@ -995,31 +998,62 @@ class BenchmarkUI(LiveProgress):
         )
         bench = [
             ("mode", lambda r: r["mode"]),
-            ("resolution", lambda r: r["resolution"]),
-            ("step ms", lambda r: f"{r['step_median_ms']:.2f}"),
-            ("p95 ms", lambda r: f"{r['step_p95_ms']:.2f}"),
+            ("res", lambda r: r["resolution"]),
+            ("step", lambda r: f"{r['step_median_ms']:.2f}"),
+            ("p95", lambda r: f"{r['step_p95_ms']:.2f}"),
             ("fps", lambda r: f"{r['achieved_fps']:.1f}"),
         ]
         check = [
-            ("coverage", lambda r: f"{r.get('valid_pose_ratio', 0):.0%}"),
+            ("cov", lambda r: f"{r.get('valid_pose_ratio', 0):.0%}"),
             ("lost", lambda r: r.get("lost_frames", 0)),
-            ("losses", lambda r: r.get("loss_events", 0)),
-            ("worst loss", lambda r: r.get("longest_loss_frames", 0)),
-            ("full checks", lambda r: r.get("full_checks", 0)),
+            ("loss", lambda r: r.get("loss_events", 0)),
+            ("worst", lambda r: r.get("longest_loss_frames", 0)),
+            ("full", lambda r: r.get("full_checks", 0)),
         ]
+        result = [("result", lambda r: r["status"])]
         if self.table_mode == "bench":
-            columns = bench
+            groups = [bench + result]
         elif self.table_mode == "check":
-            columns = bench[:2] + check
+            groups = [bench[:2] + check + result]
         else:
-            columns = bench + check
-        columns = columns + [("result", lambda r: r["status"])]
-        table = tabulate(
+            groups = [bench + check + result]
+        width = self.terminal_width or shutil.get_terminal_size().columns
+        rendered = [self._render_table(ordered, groups[0])]
+        if max(len(line) for line in rendered[0].splitlines()) > width:
+            if self.table_mode == "both":
+                # One wide table wraps badly in a normal terminal; the
+                # same columns as two stacked tables stay readable.
+                groups = [bench + result, bench[:2] + check + result]
+                rendered = [
+                    self._render_table(ordered, group) for group in groups
+                ]
+            if any(
+                len(line) > width
+                for table in rendered
+                for line in table.splitlines()
+            ):
+                rendered = [
+                    self._render_table(ordered, group, compact=True)
+                    for group in groups
+                ]
+        return "\n" + "\n\n".join(rendered) + "\n"
+
+    def _render_table(self, ordered, columns, compact=False):
+        short = {
+            "resolution": "res",
+            "coverage": "cov",
+            "worst loss": "worst",
+            "full checks": "full",
+        }
+        headers = [
+            short.get(name, name) if compact else name
+            for name, _ in columns
+        ]
+        return tabulate(
             [[fn(row) for _, fn in columns] for row in ordered],
-            headers=[name for name, _ in columns],
-            tablefmt=self.table_style,
+            headers=headers,
+            tablefmt="simple" if compact else self.table_style,
         )
-        return "\n" + table + "\n"
 
     def _stage_line(self, index, run, state, now):
         prefix = (

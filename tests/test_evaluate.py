@@ -423,6 +423,43 @@ class CsvTests(unittest.TestCase):
             self.assertEqual(rows[0]["camera_id"], "2")
 
 
+class TableTests(unittest.TestCase):
+    def _rows(self):
+        return [
+            {
+                "mode": "geometric",
+                "resolution": "4000x3000",
+                "step_median_ms": 14.68,
+                "step_p95_ms": 19.36,
+                "achieved_fps": 30.8,
+                "valid_pose_ratio": 1.0,
+                "lost_frames": 0,
+                "loss_events": 0,
+                "longest_loss_frames": 0,
+                "full_checks": 0,
+                "status": "PASS",
+            }
+        ]
+
+    def test_both_table_fits_terminal(self):
+        ui = benchmark.BenchmarkUI(
+            stream=io.StringIO(), terminal_width=80
+        )
+        table = ui._table(self._rows())
+        self.assertTrue(
+            all(len(line) <= 80 for line in table.splitlines())
+        )
+        self.assertIn("step", table)
+        self.assertIn("cov", table)
+
+    def test_wide_terminal_keeps_one_table(self):
+        ui = benchmark.BenchmarkUI(
+            stream=io.StringIO(), terminal_width=200
+        )
+        table = ui._table(self._rows())
+        self.assertEqual(table.count("geometric"), 1)
+
+
 class RunMatrixTests(unittest.TestCase):
     def test_failures_are_recorded_and_matrix_continues(self):
         clock = FakeClock()
