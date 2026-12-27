@@ -279,7 +279,7 @@ def build_parser():
         "--all-cached",
         action="store_true",
         help=(
-            "run the native clip and every valid cached downscaled variant; "
+            "run the native clip and valid cached variants matching --fit; "
             "do not create or repair variants (default when --res is omitted)"
         ),
     )
@@ -295,8 +295,8 @@ def build_parser():
         "--modes",
         nargs="+",
         choices=DEFAULT_MODES + ("all",),
-        default=list(DEFAULT_MODES),
-        help="detection modes to run, or 'all' (default all three)",
+        required=True,
+        help="detection modes to run; 'all' selects all three",
     )
     parser.add_argument(
         "--fit",
@@ -748,7 +748,7 @@ def run_all(args):
         probe = video_fixtures.probe_video(video)
         if all_cached:
             # Include the native clip even when it is below the normal --res
-            # eligibility floor. Cached variants keep their baked-in fit.
+            # eligibility floor. Cached variants must match --fit.
             targets = [(probe["resolution"], video, fit)]
             variants = video_fixtures.cached_variants(video)
             if not variants and res_filter is None:
@@ -757,7 +757,8 @@ def run_all(args):
                     "the native resolution will be tested."
                 )
             for variant in variants:
-                targets.append((variant.target_size, variant.path, variant.fit))
+                if variant.fit == fit:
+                    targets.append((variant.target_size, variant.path, variant.fit))
             if res_filter is not None:
                 targets = [
                     target
