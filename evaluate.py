@@ -215,6 +215,16 @@ def build_parser():
             f"(default {MEASURE_VIDEO_SECONDS:g})"
         ),
     )
+    parser.add_argument(
+        "--table-style",
+        default="grid",
+        help="tabulate table format for the results table (default grid)",
+    )
+    parser.add_argument(
+        "--table-reverse",
+        action="store_true",
+        help="sort the results table best to worst instead of worst to best",
+    )
     parser.add_argument("--hub-url", help="CommandHub base URL (skips mDNS)")
     parser.add_argument(
         "--output",
@@ -920,8 +930,12 @@ class BenchmarkUI(LiveProgress):
         measure_seconds=MEASURE_SECONDS,
         calibration_timeout=CALIBRATION_TIMEOUT_SECONDS,
         clock=time.monotonic,
+        table_style="grid",
+        table_reverse=False,
     ):
         super().__init__(stream=stream, clock=clock)
+        self.table_style = table_style
+        self.table_reverse = table_reverse
         self.measure_seconds = float(measure_seconds)
         self.calibration_timeout = float(calibration_timeout)
 
@@ -954,10 +968,10 @@ class BenchmarkUI(LiveProgress):
                     f"{row['achieved_fps']:.1f}",
                     row["status"],
                 ]
-                for row in rows
+                for row in sorted(rows, key=lambda r: r["achieved_fps"], reverse=self.table_reverse)
             ],
             headers=["mode", "resolution", "step ms", "p95 ms", "fps", "result"],
-            tablefmt="grid",
+            tablefmt=self.table_style,
         )
         return "\n" + table + "\n"
 
@@ -1265,6 +1279,8 @@ def main(argv=None):
             float("inf") if args.full_video else MEASURE_SECONDS
         ),
         calibration_timeout=args.calibration_timeout,
+        table_style=args.table_style,
+        table_reverse=args.table_reverse,
     )
     ui.announce(len(runs))
 
