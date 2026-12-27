@@ -219,10 +219,7 @@ def build_parser():
     parser.add_argument(
         "--output",
         default=None,
-        help=(
-            "CSV output path (default: "
-            f"{DEFAULT_OUTPUT} on the phone, {LOCAL_OUTPUT} elsewhere)"
-        ),
+        help="also write results to this CSV path (default: no CSV)",
     )
     parser.add_argument(
         "--calibration-timeout",
@@ -873,6 +870,16 @@ def _error_text(error):
     return f"{type(error).__name__}: {error}"
 
 
+class NullWriter:
+    """Discards rows; CSV is opt-in via --output."""
+
+    def write(self, row):
+        pass
+
+    def close(self):
+        pass
+
+
 class CsvWriter:
     """Incremental CSV writer that flushes after every run."""
 
@@ -1194,8 +1201,6 @@ def run_matrix(
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.output is None:
-        args.output = default_output()
     if (
         not math.isfinite(float(args.measure_video_seconds))
         or float(args.measure_video_seconds) <= 0
@@ -1263,10 +1268,12 @@ def main(argv=None):
     )
     ui.announce(len(runs))
 
-    try:
-        writer = CsvWriter(args.output)
-    except OSError as exc:
-        parser.error(f"cannot write CSV output {args.output}: {exc}")
+    writer = NullWriter()
+    if args.output is not None:
+        try:
+            writer = CsvWriter(args.output)
+        except OSError as exc:
+            parser.error(f"cannot write CSV output {args.output}: {exc}")
 
     install_instrumentation(recorder)
     rows = []
