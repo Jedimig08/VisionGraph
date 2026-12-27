@@ -4,3 +4,4 @@ zeroconf
 av>=10
 websockets
 flask
+tabulate

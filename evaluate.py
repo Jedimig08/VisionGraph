@@ -28,6 +28,7 @@ import setup_config
 import sources
 import video_fixtures
 import visiongraph
+from tabulate import tabulate
 from evaluation import cases as eval_cases
 from evaluation.cases import MODES, CaseDiscoveryError, discover_video_cases
 from evaluation.observations import VideoObservation
@@ -933,6 +934,25 @@ class BenchmarkUI(LiveProgress):
         passed = sum(1 for row in rows if row.get("status") == "PASS")
         failed = len(rows) - passed
         self._write(self._summary_line(passed, failed))
+        self._write(self._table(rows))
+
+    def _table(self, rows):
+        table = tabulate(
+            [
+                [
+                    row["mode"],
+                    row["resolution"],
+                    f"{row['step_median_ms']:.2f}",
+                    f"{row['step_p95_ms']:.2f}",
+                    f"{row['achieved_fps']:.1f}",
+                    row["status"],
+                ]
+                for row in rows
+            ],
+            headers=["mode", "resolution", "step ms", "p95 ms", "fps", "result"],
+            tablefmt="grid",
+        )
+        return "\n" + table + "\n"
 
     def _stage_line(self, index, run, state, now):
         prefix = (
