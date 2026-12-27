@@ -1,9 +1,10 @@
-"""Shared evaluation engine for the detection test and the benchmark.
+"""Shared evaluation engine for the benchmark and merged pass.
 
-The two commands stay separate: ``video_detection_test.py`` is the
-correctness gate and ``benchmark.py`` is the performance tool.  This package
-owns only the machinery they genuinely share -- mode definitions, recorded
-video case discovery, progress rendering, scoped instrumentation patching,
-and the direct recorded-video replay observations.  Defaults, verdicts,
-timing semantics, and CSV output stay in the command adapters.
+``evaluate.py`` is the one evaluation tool: timing/CSV through the real
+``visiongraph.py`` path, live camera support, cached-variant replay in
+video mode, and -- with ``--verdict`` (``evaluate.py``) -- the
+correctness verdict from the same frames.  This package owns the shared
+machinery: mode definitions, recorded-video case discovery, progress
+rendering, scoped instrumentation patching, observations, and verdict
+rules.
 """

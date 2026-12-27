@@ -24,8 +24,7 @@ import video_fixtures
 
 POLICY_CACHED = "cached"
 POLICY_ADVERTISED = "advertised"
-POLICY_BENCHMARK_VIDEO = "benchmark-video"
-POLICIES = (POLICY_CACHED, POLICY_ADVERTISED, POLICY_BENCHMARK_VIDEO)
+POLICIES = (POLICY_CACHED, POLICY_ADVERTISED)
 
 
 class CaseDiscoveryError(RuntimeError):
@@ -145,19 +144,17 @@ class DiscoveryResult:
     messages: tuple = ()
 
 
-def _benchmark_fps(metadata, probe):
-    try:
-        fps = float(metadata.get("requested_fps") or 0.0)
-    except (TypeError, ValueError):
-        fps = 0.0
-    if not math.isfinite(fps) or fps <= 0:
+def _video_fps(metadata, probe):
+    # The clip's actual fps, not the requested one: a clip recorded at
+    # 27.187 fps must not be labelled with the 30 fps that was asked for.
+    for value in (probe.get("fps"), metadata.get("requested_fps")):
         try:
-            fps = float(probe.get("fps") or 30.0)
+            fps = float(value or 0.0)
         except (TypeError, ValueError):
-            fps = 30.0
-    if not math.isfinite(fps) or fps <= 0:
-        fps = 30.0
-    return fps
+            continue
+        if math.isfinite(fps) and fps > 0:
+            return fps
+    return 30.0
 
 
 def discover_video_cases(
@@ -176,12 +173,10 @@ def discover_video_cases(
     Mode order is the requested order unless ``rotate_modes`` is set, in
     which case modes rotate per target resolution (benchmark ordering).
     Raises :class:`CaseDiscoveryError` when a clip has no eligible targets
-    or, for the benchmark policy, when no runs survive camera filtering.
     Fixture metadata errors propagate as ``VideoFixtureError``.
     """
     if policy not in POLICIES:
         raise ValueError(f"unknown target policy: {policy}")
-    benchmark = policy == POLICY_BENCHMARK_VIDEO
     specs = tuple(mode_spec(name) for name in modes)
     messages = []
     if policy == POLICY_CACHED:
@@ -195,10 +190,8 @@ def discover_video_cases(
     for video in videos:
         video = Path(video)
         metadata = video_fixtures.load_metadata(video)
-        raw_camera_id = metadata.get("camera_id", "" if benchmark else "?")
+        raw_camera_id = metadata.get("camera_id", "?")
         video_camera_id = str(raw_camera_id)
-        if benchmark and camera_id is not None and video_camera_id != str(camera_id):
-            continue
         if marker_area_override is not None:
             marker_area = (
                 float(marker_area_override[0]),
@@ -208,10 +201,7 @@ def discover_video_cases(
             marker_area = video_fixtures.metadata_marker_area(metadata)
         probe = video_fixtures.probe_video(video)
         source_resolution = tuple(probe["resolution"])
-        if benchmark:
-            video_fps = _benchmark_fps(metadata, probe)
-        else:
-            video_fps = float(probe["fps"])
+        video_fps = _video_fps(metadata, probe)
         if policy == POLICY_CACHED:
             # Include the native clip even when it is below the normal --res
             # eligibility floor. Cached variants must match the fit.
@@ -235,19 +225,12 @@ def discover_video_cases(
                 targets = [t for t in targets if t in res_filter]
             targets = [(target, None, fit) for target in targets]
         if not targets:
-            if benchmark:
-                raise CaseDiscoveryError(
-                    f"{video.name} has no eligible resolutions >= "
-                    f"{video_fixtures.MIN_WIDTH}x{video_fixtures.MIN_HEIGHT} "
-                    f"at or below "
-                    f"{video_fixtures.format_resolution(source_resolution)}"
-                )
             raise CaseDiscoveryError(
                 f"{video.name}: no eligible resolutions to test "
                 f"(need width >= {video_fixtures.MIN_WIDTH} and height >= "
                 f"{video_fixtures.MIN_HEIGHT})"
             )
-        if not benchmark:
+        if True:
             messages.append(
                 f"Video {video.name}: camera {video_camera_id}, "
                 f"{video_fixtures.format_resolution(source_resolution)} @ "
@@ -272,7 +255,7 @@ def discover_video_cases(
                     )
                 )
             combo += 1
-    if benchmark and not cases:
+    if not cases:
         raise CaseDiscoveryError(
             "no eligible video runs were found in the video folder"
         )

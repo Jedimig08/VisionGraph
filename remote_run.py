@@ -97,7 +97,7 @@ def build_parser():
     parser.add_argument(
         "forward",
         nargs=argparse.REMAINDER,
-        help="arguments forwarded to video_detection_test.py or benchmark.py",
+        help="arguments forwarded to evaluate.py",
     )
     return parser
 
@@ -198,7 +198,7 @@ def _has_option(tokens, name):
 def _validate_forward(action, forward):
     if action == "benchmark" and _has_option(forward, "--output"):
         raise RemoteRunError(
-            "do not forward --output to benchmark.py; use the launcher's "
+            "do not forward --output to evaluate.py; use the launcher's "
             "--output before the action to choose the local CSV destination"
         )
 
@@ -208,20 +208,13 @@ def build_remote_run_command(args, action, forward):
     _validate_forward(action, forward)
     directory = remote_dir_expr(args.remote_dir)
     if action == "benchmark":
-        if "--video" not in forward:
-            forward = ["--video", *forward]
         forward.extend(["--output", REMOTE_BENCHMARK_OUTPUT])
-        script = "benchmark.py"
+        script = "evaluate.py"
         remove = f"rm -f -- {shlex.quote(REMOTE_BENCHMARK_OUTPUT)} && "
     else:
-        script = "video_detection_test.py"
+        script = "evaluate.py"
         remove = ""
-        if not (
-            _has_option(forward, "--res")
-            or _has_option(forward, "--all-cached")
-            or _has_option(forward, "--all-resolutions")
-        ):
-            forward = ["--all-cached", *forward]
+        forward = [token for token in forward if token != "--all-cached"]
     forwarded = " ".join(shlex.quote(token) for token in forward)
     command = f"cd {directory} && {remove}.venv/bin/python {script}"
     if forwarded:

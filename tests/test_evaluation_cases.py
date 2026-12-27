@@ -163,39 +163,6 @@ class DiscoveryTests(unittest.TestCase):
         )
         self.assertEqual(result.cases[0].marker_area, (600.0, 400.0))
 
-    def test_benchmark_policy_camera_filter_and_rotation(self):
-        fake_fixtures(metadata={"camera_id": "2", "requested_fps": 15})
-        result = cases.discover_video_cases(
-            [Path("videos/clip.mp4")],
-            policy=cases.POLICY_BENCHMARK_VIDEO,
-            fit="crop",
-            camera_id="2",
-            rotate_modes=True,
-        )
-        self.assertEqual(
-            [case.mode for case in result.cases],
-            [
-                "previous",
-                "previous-with-ROI",
-                "geometric",
-                "previous-with-ROI",
-                "geometric",
-                "previous",
-            ],
-        )
-        self.assertTrue(all(case.video_fps == 15.0 for case in result.cases))
-        self.assertEqual(result.messages, ())
-
-    def test_benchmark_policy_no_matching_camera_raises(self):
-        fake_fixtures(metadata={"camera_id": "2"})
-        with self.assertRaisesRegex(cases.CaseDiscoveryError, "no eligible"):
-            cases.discover_video_cases(
-                [Path("videos/clip.mp4")],
-                policy=cases.POLICY_BENCHMARK_VIDEO,
-                camera_id="9",
-                rotate_modes=True,
-            )
-
     def test_no_targets_raises(self):
         fake_fixtures(targets=())
         with self.assertRaisesRegex(

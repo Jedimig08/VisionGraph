@@ -77,38 +77,38 @@ class CommandBuilderTests(unittest.TestCase):
         self.assertEqual(
             command,
             "cd $HOME/VisionGraph && .venv/bin/python "
-            "video_detection_test.py --res 640x480 --mode previous geometric",
+            "evaluate.py --res 640x480 --mode previous geometric",
         )
 
-    def test_detection_remote_command_defaults_to_all_cached(self):
+    def test_detection_remote_command_defaults_to_merged_pass(self):
         args = self.make_args()
         command = remote_run.build_remote_run_command(args, "detection", [])
         self.assertTrue(
-            command.endswith("video_detection_test.py --all-cached")
+            command.endswith("evaluate.py")
         )
         command = remote_run.build_remote_run_command(
             args, "detection", ["--all-resolutions"]
         )
         self.assertTrue(
-            command.endswith("video_detection_test.py --all-resolutions")
+            command.endswith("evaluate.py --all-resolutions")
         )
         self.assertNotIn("--all-cached", command)
 
-    def test_benchmark_remote_command_adds_video_and_output(self):
+    def test_benchmark_remote_command_adds_output(self):
         args = self.make_args()
         command = remote_run.build_remote_run_command(
             args, "benchmark", ["--fit", "stretch"]
         )
         self.assertIn("rm -f -- videos/benchmark.csv", command)
         self.assertIn(
-            ".venv/bin/python benchmark.py --video --fit stretch "
+            ".venv/bin/python evaluate.py --fit stretch "
             "--output videos/benchmark.csv",
             command,
         )
         already_video = remote_run.build_remote_run_command(
-            args, "benchmark", ["--video", "--camera-id", "2"]
+            args, "benchmark", ["--camera-id", "2"]
         )
-        self.assertEqual(already_video.count("--video"), 1)
+        self.assertEqual(already_video.count("--output"), 1)
 
     def test_benchmark_rejects_forwarded_output(self):
         args = self.make_args()
@@ -210,8 +210,8 @@ class RunRemoteTests(unittest.TestCase):
         self.assertIn("python3 -m venv .venv", calls[3][-1])
         self.assertEqual(calls[4][0], "ssh")
         self.assertNotIn("-tt", calls[4])
-        self.assertIn("video_detection_test.py", calls[4][-1])
-        self.assertNotIn("benchmark.py", calls[4][-1])
+        self.assertIn("evaluate.py", calls[4][-1])
+        self.assertNotIn("--live", calls[4][-1])
 
     def test_benchmark_flow_uses_tty_and_copies_csv_back(self):
         calls = []
@@ -245,7 +245,7 @@ class RunRemoteTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(calls), 6)
         self.assertIn("-tt", calls[4])
-        self.assertIn("benchmark.py --video --fit stretch", calls[4][-1])
+        self.assertIn("evaluate.py --fit stretch", calls[4][-1])
         self.assertIn("--output videos/benchmark.csv", calls[4][-1])
         self.assertEqual(calls[5][0], "rsync")
         self.assertEqual(
@@ -297,7 +297,7 @@ class RunRemoteTests(unittest.TestCase):
         output = stdout.getvalue()
         self.assertIn("+ rsync -az", output)
         self.assertIn("+ ssh", output)
-        self.assertIn("video_detection_test.py", output)
+        self.assertIn("evaluate.py", output)
 
     def test_dry_run_reinstall_prints_venv_removal(self):
         stdout = io.StringIO()

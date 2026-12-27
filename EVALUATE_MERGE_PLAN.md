@@ -1,7 +1,10 @@
 # Merge check + bench into one pass — plan
 
-Status: approved by Miguel 2026-12-27 ("plan the merge, push the existing
-code, then execute the plan").
+Status: executed 2026-12-27. Existing code pushed to GitHub as 292624b;
+merge implemented in local commits (verdict extraction, correctness facts
+in benchmark, merged both pass), then fully merged at Miguel's direction:
+check deleted, --all-resolutions moved to benchmark, remote_run detection
+now runs evaluate.py both. Pending Miguel's review before push.
 
 ## Why now
 

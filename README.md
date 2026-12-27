@@ -137,9 +137,9 @@ enter raw minimum/maximum X/Y and per-axis warning margins in millimetres. In
 the calibrated view the marker area is outlined in yellow and the limit area in
 orange. A carriage pose outside either area is flagged on screen.
 
-## Realtime Benchmark
+## Live Camera Evaluation
 
-`benchmark.py` measures the real `visiongraph.py --sink json` path against the
+`evaluate.py --live` measures the real `visiongraph.py --sink json` path against the
 live CommandHub H.264 stream (`--source mjpeg` selects the MJPEG fallback). It
 requires an explicit camera and marker area, discovers every advertised
 >=640x480 resolution for that camera at runtime, and tests all three detection
@@ -147,7 +147,7 @@ modes (`previous`, `previous-with-ROI`, `geometric`) at 30 FPS. Each run is
 timed for exactly 10 seconds after calibration.
 
 ```
-python benchmark.py --camera-id 2 --marker-area 210x297 \
+python evaluate.py --live --camera-id 2 --marker-area 210x297 \
   [--source h264|mjpeg] [--bitrate 8000000] [--hub-url http://127.0.0.1:8080] \
   [--output /sdcard/Download/visiongraph_benchmark.csv]
 ```
@@ -163,7 +163,7 @@ calibrating before it is marked failed and the matrix continues.
 
 ## Local Video Fixtures
 
-Recordings let the detection and benchmark checks run without the phone in the
+Recordings let evaluation run without the phone in the
 loop. `record_video.py` records a CommandHub camera over H.264 by default
 (`--source mjpeg` selects the fallback) at its highest advertised resolution
 (30 s at 30 FPS by default) into the local `videos/` folder:
@@ -215,111 +215,55 @@ It tests each advertised resolution, pauses and restarts the phone viewer,
 checks for black frames, and writes a JSON report to
 `phone_resolution_probe.json` in the current directory.
 
-Run the functional detection checks over clips in the folder. `--mode` is
-required; with only `--mode`, the command defaults to `--all-cached`.
-`--res` limits replay to eligible advertised resolutions
-(`>=640x480` and no larger than the recording). `--all-cached` runs the native
-clip plus valid cached variants in `videos/.downscaled/` that match `--fit`,
-never creating or repairing cache files. Combine
-`--res` with `--all-cached` to filter the native/cached targets by resolution.
-This default is intentionally reduced coverage: advertised resolutions without
-an existing cached variant are not tested, and the command prints that coverage
-note before running. Use `--all-resolutions` for the full eligible-resolution
-matrix, creating cached variants when needed. Use
-`--mode all` (or list `previous`, `previous-with-ROI`, and `geometric`
-individually) to select detection modes. `--fit pad` is the default. It is used
-for both newly created `--res` variants and cached variants selected by
-`--all-cached`, preserving the source aspect ratio with black borders so
-corner markers are not cut off. The marker area comes from each clip's sidecar
-by default; `--marker-area` overrides it for every clip:
+Run the correctness + timing pass over clips in the folder:
 
 ```
-python video_detection_test.py --mode all \
-  [--res 640x480 960x720] [--all-cached|--all-resolutions] \
-  [--marker-area 600x400] \
-  [--fit pad|crop|stretch] [--measure-video-seconds 5]
+python evaluate.py --mode geometric \
+  [--res 640x480 960x720] [--all-resolutions] \
+  [--marker-area 600x400] [--fit pad|crop|stretch] \
+  [--min-coverage 0.8] [--measure-video-seconds 10]
 ```
 
-Each case stops after a 5 second video-time measurement window once calibration
-is active (or after ROI bootstrap). Progress redraws live in a terminal and is
-flushed every few seconds when output is piped. The checks exit non-zero if
-calibration is not reached and confirmed, if the clip ends before the window
-completes, if marker `4` or a valid pose is missing on more than
-`--min-coverage` (default 80%) of calibrated live frames, or if a ROI mode scans
-  the full frame again. They assert no timing values. A case that cannot
-  calibrate stops after 15s of video time (with an fps-scaled frame safety
-  cap) instead of replaying the whole clip. ArUco threshold windows, CLAHE tiles, geometric blob/candidate
-  filters, ROI box sizes, and subpixel refinement parameters all scale with
-  frame resolution (base 960px), so detection runs at full resolution without
-  downscaling. Geometric bootstrap accepts ArUco corners when subpixel box
-  refinement fails, and live geometric ROI tracking uses C++ `cornerSubPix`
-  (with `locate_square_in_box` as fallback) plus dark-border confirmation so
-  dark-centered ArUco patterns are not rejected; the frame is converted to
-  float32 grayscale once per frame and marker warp masks are cached. Each non-native target
-  resolution is generated once as a cached MP4 under `videos/.downscaled/`
-  (regenerated only when the source clip changes) with a
-  `<variant>.timestamps.json` sidecar preserving each frame's real presentation
-  time. Detection cases replay those files directly with no per-frame resizing,
-  so every mode sees identical frames and variable-fps timing is kept.
+Each cached case is replayed once, frame by frame faster than real time,
+through the real `visiongraph.py` path, collecting the correctness verdict
+(calibrated, marker `4`, valid pose, no full-frame rescan in ROI modes) and
+the timing/CSV from the same frames. It exits non-zero if any case fails
+correctness. By default it runs the native clip plus valid cached variants
+in `videos/.downscaled/` matching `--fit` (default `pad`, preserving aspect
+ratio with black borders so corner markers are not cut off), never creating
+cache files; `--res` filters those targets. `--all-resolutions` runs every
+eligible advertised resolution (`>=640x480`, no larger than the recording),
+creating cached variants when needed. The marker area comes from each
+clip's sidecar by default; `--marker-area` overrides it. Each case measures
+10 seconds of video time after calibration by default.
 
-For performance, add `--video` to `benchmark.py`:
-
-```
-python benchmark.py --video [--marker-area 210x297] \
-  [--video-dir videos] [--camera-id 2] [--fit pad|crop|stretch] [--measure-video-seconds 10]
-```
-
-It scans the folder (an absent or empty folder exits with an error) and runs
-every clip at every cached-variant resolution and detection mode (restrict
-with `--mode geometric`) using the sidecar marker area (`--marker-area`
-overrides it), measuring the pipeline in wall time over a fixed window of
-video seconds after calibration. By default each run replays the cached
-downscaled variant for its target resolution, simulating a camera delivering
-that resolution directly, frame by frame faster than real time; `--native`
-instead decodes the native clip and resizes every frame, including that
-resize cost in the timings. Pipeline
-timestamps advance deterministically with the video frame clock. `--fit pad` (default) preserves the source aspect ratio and pads the
-remaining border with black so no corner markers are cut off; `--fit crop`
-center-crops to the target aspect ratio before resizing, which can cut
-markers out; `--fit stretch` resizes without cropping.
-`visiongraph.py --source video --video PATH
-[--res WxH] [--fit pad|crop|stretch]` replays a single clip using its sidecar marker
-area unless `--marker-area` is supplied.
-
-The two commands share an evaluation engine (the `evaluation/` package: mode
-definitions, recorded-video case discovery, progress rendering, scoped
-instrumentation patching, and direct replay observations) but stay separate
-tools with separate meanings and defaults: `video_detection_test.py` is the
-correctness gate (pad fit, 5s window, cached-variant replay, pass/fail exit
-code), while `benchmark.py` is the performance tool (pad fit, 10s window,
-live camera support, timing CSV through the real `visiongraph.py` path,
-cached-variant replay in video mode, `--native` for resize timing). `evaluate.py` is one front
-door for both: `python evaluate.py check --mode geometric` runs the detection
-gate and `python evaluate.py bench --video` runs the benchmark, passing the
-remaining arguments to that tool unchanged. `python evaluate.py both
---mode geometric` runs check first and bench only if check passes (never in
-parallel, so timings stay clean); arguments after `--` go to bench. The
-original commands keep working.
+Each non-native target resolution is generated once as a cached MP4 under
+`videos/.downscaled/` (regenerated only when the source clip changes) with a
+`<variant>.timestamps.json` sidecar preserving each frame's real presentation
+time, so every mode sees identical frames and variable-fps timing is kept.
+ArUco threshold windows, CLAHE tiles, geometric blob/candidate filters, ROI
+box sizes, and subpixel refinement parameters all scale with frame
+resolution (base 960px), so detection runs at full resolution without
+downscaling.
 
 ## Remote Server Runs
 
 `remote_run.py` syncs the working tree and `videos/` to an SSH host, provisions
 a dedicated headless Python environment from `requirements-server.txt`, and runs
-either the video detection checks or the video benchmark there. Launcher options
+the evaluation there. Launcher options
 come before the action; arguments after the action are passed through:
 
 ```
 python remote_run.py [--host zetoserver] [--remote-dir ~/VisionGraph] \
   [--output videos/benchmark.csv] [--skip-videos] [--skip-sync] \
-  [--reinstall] [--identity KEY] [--dry-run] detection [video_detection_test.py args...]
-python remote_run.py benchmark [benchmark.py --video args...]
+  [--reinstall] [--identity KEY] [--dry-run] detection [evaluate.py args...]
+python remote_run.py benchmark [evaluate.py args...]
 ```
 
-`detection` is the default action. If no target is forwarded, the launcher
-supplies `--all-cached` explicitly. When run from an interactive terminal, SSH
+`detection` is the default action and runs `evaluate.py` on the server. When run from an interactive terminal, SSH
 allocates a remote TTY so progress redraws live; piped output receives flushed
-periodic updates instead. Benchmark runs always use `--video` and write their
-CSV on the server first, then copy it back to the local `--output` path. Use
+periodic updates instead. Benchmark runs write their CSV on the server first, then copy it back
+to the local `--output` path. Use
 `--dry-run` to inspect every SSH and rsync command without executing them.
 Server auth uses the normal SSH config or agent; `--identity` adds an explicit
 key.
