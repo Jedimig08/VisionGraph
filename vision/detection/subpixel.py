@@ -262,8 +262,10 @@ def _bilinear(image, x, y):
         & (x <= width - 1.0)
         & (y <= height - 1.0)
     )
-    map_x = np.clip(x, 0.0, width - 1.0).astype(np.float32)
-    map_y = np.clip(y, 0.0, height - 1.0).astype(np.float32)
+    # cv2.remap maps must be 2D; flatten any leading dimensions and
+    # reshape the sampled intensities back to the input shape.
+    map_x = np.clip(x, 0.0, width - 1.0).astype(np.float32).reshape(1, -1)
+    map_y = np.clip(y, 0.0, height - 1.0).astype(np.float32).reshape(1, -1)
     intensities = cv2.remap(
         image,
         map_x,
@@ -271,7 +273,7 @@ def _bilinear(image, x, y):
         interpolation=cv2.INTER_LINEAR,
         borderMode=cv2.BORDER_REPLICATE,
     )
-    return intensities, valid
+    return intensities.reshape(x.shape), valid
 
 
 @lru_cache(maxsize=32)
@@ -286,53 +288,84 @@ def _scan_offsets(config):
     )
 
 
-def _edge_points(gray, p0, p1, config):
-    edge = p1 - p0
-    length = float(np.linalg.norm(edge))
-    if length < config.min_edge_length_px:
+@lru_cache(maxsize=32)
+def _cached_fractions(margin, samples):
+    return np.linspace(margin, 1.0 - margin, samples)
+
+
+def _all_edge_points(gray, points, config):
+    """Transition points for all four edges, batched into one set of arrays.
+
+    Same maths as sampling each edge separately: 24 points along each
+    edge, a scan across the edge at each point, and the sharpest
+    black-to-white transition kept per scan. Batching the four edges
+    into single numpy/OpenCV calls removes the fixed per-call overhead
+    that dominated when each tiny edge was processed on its own.
+    Returns (list of four point arrays, "") or (None, reason).
+    """
+    starts = points
+    edges = np.roll(points, -1, axis=0) - points
+    lengths = np.hypot(edges[:, 0], edges[:, 1])
+    if np.any(lengths < config.min_edge_length_px):
         return None, "marker edge too short"
 
-    tangent = edge / length
-    normal = np.asarray([-tangent[1], tangent[0]], dtype=np.float64)
-    fractions = np.linspace(
-        config.edge_margin,
-        1.0 - config.edge_margin,
-        config.samples_per_edge,
+    tangents = edges / lengths[:, None]
+    normals = np.empty_like(tangents)
+    normals[:, 0] = -tangents[:, 1]
+    normals[:, 1] = tangents[:, 0]
+    fractions = _cached_fractions(
+        float(config.edge_margin), int(config.samples_per_edge)
     )
-    base = p0[None, :] + fractions[:, None] * edge[None, :]
+    # base[edge, sample, xy]
+    base = starts[:, None, :] + fractions[None, :, None] * edges[:, None, :]
     offsets = _scan_offsets(config)
     spacing = float(offsets[1] - offsets[0])
-    xs = base[:, 0, None] + offsets[None, :] * normal[0]
-    ys = base[:, 1, None] + offsets[None, :] * normal[1]
+    xs = base[:, :, 0, None] + offsets[None, None, :] * normals[:, None, 0, None]
+    ys = base[:, :, 1, None] + offsets[None, None, :] * normals[:, None, 1, None]
     intensities, valid = _bilinear(gray, xs, ys)
-    valid_rows = np.flatnonzero(np.all(valid, axis=1))
-    if valid_rows.size == 0:
+    valid_rows = np.all(valid, axis=2)
+    if not np.all(np.any(valid_rows, axis=1)):
         return None, "no sharp edge transitions found"
 
-    magnitude = np.abs(np.gradient(intensities[valid_rows], offsets, axis=1))
-    interior = magnitude[:, 1:-1]
-    columns = np.arange(1, len(offsets) - 1)[None, :]
+    # Gradient magnitude across each scan, as a finite difference.
+    # Equivalent to np.gradient(intensities, offsets, axis=2) for the
+    # uniform scan spacing, without its per-call overhead.
+    magnitude = np.empty_like(intensities)
+    magnitude[:, :, 1:-1] = np.abs(
+        (intensities[:, :, 2:] - intensities[:, :, :-2]) / (2.0 * spacing)
+    )
+    magnitude[:, :, 0] = np.abs(
+        (intensities[:, :, 1] - intensities[:, :, 0]) / spacing
+    )
+    magnitude[:, :, -1] = np.abs(
+        (intensities[:, :, -1] - intensities[:, :, -2]) / spacing
+    )
+    interior = magnitude[:, :, 1:-1]
+    columns = np.arange(1, len(offsets) - 1)[None, None, :]
     is_peak = (
-        (interior >= magnitude[:, :-2])
-        & (interior >= magnitude[:, 2:])
+        (interior >= magnitude[:, :, :-2])
+        & (interior >= magnitude[:, :, 2:])
         & (interior >= config.min_gradient)
     )
-    has_peak = np.any(is_peak, axis=1)
-    if not np.any(has_peak):
+    has_peak = np.any(is_peak, axis=2) & valid_rows
+    if not np.all(np.any(has_peak, axis=1)):
         return None, "no sharp edge transitions found"
 
-    rows = valid_rows[has_peak]
-    peak_index = np.argmin(np.where(is_peak[has_peak], columns, len(offsets)), axis=1) + 1
-    left = magnitude[has_peak, peak_index - 1]
-    centre = magnitude[has_peak, peak_index]
-    right = magnitude[has_peak, peak_index + 1]
+    peak_index = (
+        np.argmin(np.where(is_peak, columns, len(offsets)), axis=2) + 1
+    )
+    edge_index = np.arange(4)[:, None]
+    sample_index = np.arange(magnitude.shape[1])[None, :]
+    left = magnitude[edge_index, sample_index, peak_index - 1]
+    centre = magnitude[edge_index, sample_index, peak_index]
+    right = magnitude[edge_index, sample_index, peak_index + 1]
     denominator = left - 2.0 * centre + right
     safe = np.where(np.abs(denominator) > 1e-9, denominator, 1.0)
     delta = np.clip(0.5 * (left - right) / safe, -0.5, 0.5)
     delta = np.where(np.abs(denominator) > 1e-9, delta, 0.0)
     offset = offsets[peak_index] + delta * spacing
-    points = base[rows] + offset[:, None] * normal[None, :]
-    return points, ""
+    transition = base + offset[:, :, None] * normals[:, None, :]
+    return [transition[index][has_peak[index]] for index in range(4)], ""
 
 
 def _fast_median(values):
@@ -346,39 +379,39 @@ def _fast_median(values):
     return 0.5 * (float(partitioned[middle - 1]) + float(partitioned[middle]))
 
 
-def _principal_direction(centred):
-    sxx = float(centred[:, 0] @ centred[:, 0])
-    sxy = float(centred[:, 0] @ centred[:, 1])
-    syy = float(centred[:, 1] @ centred[:, 1])
+def _direction_and_residuals(centred):
+    """Principal direction of centred points and residuals from that line."""
+    x = centred[:, 0]
+    y = centred[:, 1]
+    sxx = float(x @ x)
+    sxy = float(x @ y)
+    syy = float(y @ y)
     theta = 0.5 * math.atan2(2.0 * sxy, sxx - syy)
-    return np.asarray([math.cos(theta), math.sin(theta)], dtype=np.float64)
+    direction = np.asarray([math.cos(theta), math.sin(theta)], dtype=np.float64)
+    residuals = np.abs(y * direction[0] - x * direction[1])
+    return direction, residuals, sxx + syy
 
 
 def _fit_line(points, config):
     if len(points) < config.min_inliers_per_edge:
         return None
-    centroid = points.mean(axis=0)
+    centroid = points.sum(axis=0) / len(points)
     centred = points - centroid
-    if float(centred[:, 0] @ centred[:, 0] + centred[:, 1] @ centred[:, 1]) < 1e-18:
+    direction, residuals, spread = _direction_and_residuals(centred)
+    if spread < 1e-18:
         return None
-    direction = _principal_direction(centred)
-    normal = np.asarray([-direction[1], direction[0]], dtype=np.float64)
 
-    residuals = np.abs(centred @ normal)
     median = _fast_median(residuals)
     mad = _fast_median(np.abs(residuals - median))
     sigma = 1.4826 * mad
     cutoff = max(0.5, min(config.max_fit_error_px, median + 3.0 * sigma))
-    inlier_mask = residuals <= cutoff
-    inliers = points[inlier_mask]
+    inliers = points[residuals <= cutoff]
     if len(inliers) < config.min_inliers_per_edge:
         return None
 
-    centroid = inliers.mean(axis=0)
+    centroid = inliers.sum(axis=0) / len(inliers)
     centred = inliers - centroid
-    direction = _principal_direction(centred)
-    normal = np.asarray([-direction[1], direction[0]], dtype=np.float64)
-    residuals = np.abs(centred @ normal)
+    direction, residuals, _spread = _direction_and_residuals(centred)
     rms_error = float(math.sqrt(float(residuals @ residuals) / residuals.size))
     if rms_error > config.max_fit_error_px:
         return None
@@ -577,17 +610,12 @@ def refine_marker_corners(frame, corners, config=None):
     except (TypeError, ValueError):
         return _failure("invalid frame")
 
+    all_edge_points, reason = _all_edge_points(gray, points, config)
+    if all_edge_points is None:
+        return _failure(reason)
     lines = []
     edge_errors = []
-    for index in range(4):
-        edge_points, reason = _edge_points(
-            gray,
-            points[index],
-            points[(index + 1) % 4],
-            config,
-        )
-        if edge_points is None:
-            return _failure(reason)
+    for edge_points in all_edge_points:
         line = _fit_line(edge_points, config)
         if line is None:
             return _failure("edge line fit failed")
