@@ -96,6 +96,10 @@ CSV_FIELDS = (
     "calibrated_ratio",
     "marker4_ratio",
     "valid_pose_ratio",
+    "lost_frames",
+    "loss_events",
+    "longest_loss_frames",
+    "full_checks",
 )
 
 
@@ -219,6 +223,12 @@ def build_parser():
         "--table-style",
         default="grid",
         help="tabulate table format for the results table (default grid)",
+    )
+    parser.add_argument(
+        "--table-mode",
+        choices=("bench", "check", "both"),
+        default="both",
+        help="bench: timing columns; check: correctness columns; both (default)",
     )
     parser.add_argument(
         "--table-reverse",
@@ -456,6 +466,10 @@ class RunState:
         self.full_scan_calls = 0
         self.aruco_full_calls = 0
         self.last_confirmed = False
+        self.lost_frames = 0
+        self.loss_events = 0
+        self.longest_loss = 0
+        self._current_loss = 0
 
     def record_correctness(self, pipe, step):
         self.live_frames += 1
@@ -470,6 +484,18 @@ class RunState:
                 self.marker4_frames += 1
             if getattr(estimate, "valid", False):
                 self.valid_pose_frames += 1
+        valid = bool(
+            getattr(result, "calibrated", False)
+            and getattr(estimate, "valid", False)
+        )
+        if valid:
+            self._current_loss = 0
+        else:
+            self.lost_frames += 1
+            self._current_loss += 1
+            if self._current_loss == 1:
+                self.loss_events += 1
+            self.longest_loss = max(self.longest_loss, self._current_loss)
         self.last_confirmed = bool(
             getattr(result, "calibration_confirmed", False)
         )
@@ -858,6 +884,10 @@ class Recorder:
                 else 0.0,
                 3,
             ),
+            "lost_frames": state.lost_frames,
+            "loss_events": state.loss_events,
+            "longest_loss_frames": state.longest_loss,
+            "full_checks": state.aruco_full_calls,
         }
 
 
@@ -932,10 +962,12 @@ class BenchmarkUI(LiveProgress):
         clock=time.monotonic,
         table_style="grid",
         table_reverse=False,
+        table_mode="both",
     ):
         super().__init__(stream=stream, clock=clock)
         self.table_style = table_style
         self.table_reverse = table_reverse
+        self.table_mode = table_mode
         self.measure_seconds = float(measure_seconds)
         self.calibration_timeout = float(calibration_timeout)
 
@@ -958,19 +990,33 @@ class BenchmarkUI(LiveProgress):
         self._write(self._table(rows))
 
     def _table(self, rows):
+        ordered = sorted(
+            rows, key=lambda r: r["achieved_fps"], reverse=self.table_reverse
+        )
+        bench = [
+            ("mode", lambda r: r["mode"]),
+            ("resolution", lambda r: r["resolution"]),
+            ("step ms", lambda r: f"{r['step_median_ms']:.2f}"),
+            ("p95 ms", lambda r: f"{r['step_p95_ms']:.2f}"),
+            ("fps", lambda r: f"{r['achieved_fps']:.1f}"),
+        ]
+        check = [
+            ("coverage", lambda r: f"{r.get('valid_pose_ratio', 0):.0%}"),
+            ("lost", lambda r: r.get("lost_frames", 0)),
+            ("losses", lambda r: r.get("loss_events", 0)),
+            ("worst loss", lambda r: r.get("longest_loss_frames", 0)),
+            ("full checks", lambda r: r.get("full_checks", 0)),
+        ]
+        if self.table_mode == "bench":
+            columns = bench
+        elif self.table_mode == "check":
+            columns = bench[:2] + check
+        else:
+            columns = bench + check
+        columns = columns + [("result", lambda r: r["status"])]
         table = tabulate(
-            [
-                [
-                    row["mode"],
-                    row["resolution"],
-                    f"{row['step_median_ms']:.2f}",
-                    f"{row['step_p95_ms']:.2f}",
-                    f"{row['achieved_fps']:.1f}",
-                    row["status"],
-                ]
-                for row in sorted(rows, key=lambda r: r["achieved_fps"], reverse=self.table_reverse)
-            ],
-            headers=["mode", "resolution", "step ms", "p95 ms", "fps", "result"],
+            [[fn(row) for _, fn in columns] for row in ordered],
+            headers=[name for name, _ in columns],
             tablefmt=self.table_style,
         )
         return "\n" + table + "\n"
@@ -1281,6 +1327,7 @@ def main(argv=None):
         calibration_timeout=args.calibration_timeout,
         table_style=args.table_style,
         table_reverse=args.table_reverse,
+        table_mode=args.table_mode,
     )
     ui.announce(len(runs))
 
