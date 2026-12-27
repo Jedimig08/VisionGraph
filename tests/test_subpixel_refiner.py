@@ -338,6 +338,28 @@ class ConfirmBlackWhiteMarkerTests(unittest.TestCase):
         )
 
 
+class ConfirmMarkerEdgesTests(unittest.TestCase):
+    def test_confirms_edges_at_true_corners(self):
+        frame, corners = ConfirmBlackWhiteMarkerTests.render(20, 235)
+        self.assertTrue(
+            subpixel_refiner.confirm_marker_edges(frame, corners)
+        )
+
+    def test_rejects_corners_shifted_off_the_marker(self):
+        frame, corners = ConfirmBlackWhiteMarkerTests.render(20, 235)
+        shifted = corners + np.asarray([10.0, 0.0])
+        self.assertFalse(
+            subpixel_refiner.confirm_marker_edges(frame, shifted)
+        )
+
+    def test_rejects_dark_background(self):
+        frame, corners = ConfirmBlackWhiteMarkerTests.render(20, 235)
+        frame[frame == 245] = 25
+        self.assertFalse(
+            subpixel_refiner.confirm_marker_edges(frame, corners)
+        )
+
+
 class OrderCornersByPositionTests(unittest.TestCase):
     def test_orders_rotated_square_statelessly(self):
         corners = rotated_square((200.0, 200.0), 50.0, 12.0)

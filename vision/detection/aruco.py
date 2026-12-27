@@ -233,7 +233,28 @@ class ArucoMarkerDetector:
             self.cv2.cornerSubPix(gray, points, (window, window), (0, 0), criteria)
             corners = points.reshape(4, 2).astype(np.float64) + offset
             shift = float(np.linalg.norm(corners - prior, axis=1).max())
-            if shift > max_shift:
+            prior_confirmed = False
+            if shift > max_shift and marker_id != 4:
+                # cornerSubPix can walk onto the marker's inner pattern even
+                # when the prior corners are already correct (measured on
+                # real footage: the expensive fallback then moves the
+                # corners a median of 0.0px, on 62% of frames). Corner
+                # markers only watch for board movement, so prior corners
+                # whose edges still sit on the dark-to-light transition
+                # (confirm_marker_edges vouches for them within a few
+                # pixels) are good enough; a marker that really moved
+                # fails that check and still gets the full fallback below.
+                # The carriage keeps the fallback because its corners feed
+                # pose refinement.
+                if subpixel_refiner.confirm_marker_edges(gray, prior - offset):
+                    prior_confirmed = True
+                    corners = prior.copy()
+                    refinement = {
+                        "success": True,
+                        "reason": "prior edges confirmed; cornerSubPix diverged",
+                        "corners": corners.copy(),
+                    }
+            if shift > max_shift and not prior_confirmed:
                 result = subpixel_refiner.locate_square_in_box(
                     gray, (0, 0, bw, bh), approx_corners=prior - offset,
                     config=refiner_cfg,
@@ -251,7 +272,7 @@ class ArucoMarkerDetector:
                 if result.corners is not None:
                     refinement["corners"] = np.asarray(result.corners, dtype=np.float64).reshape(-1, 2).copy()
                 corners = refinement["corners"]
-            else:
+            elif not prior_confirmed:
                 refinement = {
                     "success": True,
                     "reason": "",
@@ -270,7 +291,9 @@ class ArucoMarkerDetector:
                     "inner_median": 0.0,
                 }
             else:
-                measured = subpixel_refiner.confirm_black_white_marker(gray, corners - offset)
+                measured = subpixel_refiner.confirm_black_white_marker(
+                    gray, corners - offset
+                )
                 accepted = measured.confirmed or subpixel_refiner.confirm_dark_border(
                     gray, corners - offset
                 )

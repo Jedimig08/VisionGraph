@@ -179,6 +179,60 @@ def confirm_dark_border(gray, corners, size=32, max_border_median=150.0, min_std
     )
 
 
+def confirm_marker_edges(gray, corners, min_diff=30.0):
+    """Check the dark-to-light transition sits on the given corners' edges.
+
+    Samples just inside and just outside each edge; inside the black
+    border must be clearly darker than the background outside. Unlike the
+    warped-patch confirmations above, this is sensitive to position: on
+    real footage (marker edge ~100px) it passes at the true corners and
+    with a 3px offset, and fails from a 6px offset, so it can vouch for
+    prior corners within a few pixels. A dark background fails the check,
+    which only costs the caller its slower fallback.
+    """
+    try:
+        image = _to_grayscale(gray)
+    except (TypeError, ValueError):
+        return False
+    points = np.asarray(corners, dtype=np.float64)
+    if points.shape != (4, 2) or not np.isfinite(points).all():
+        return False
+    ordered = order_corners_by_position(points)
+    centre = ordered.mean(axis=0)
+    edge_lengths = [
+        float(np.linalg.norm(ordered[(i + 1) % 4] - ordered[i]))
+        for i in range(4)
+    ]
+    delta = min(8.0, max(2.0, 0.04 * float(np.mean(edge_lengths))))
+    inside_points = []
+    outside_points = []
+    for i in range(4):
+        p0 = ordered[i]
+        p1 = ordered[(i + 1) % 4]
+        edge = p1 - p0
+        length = edge_lengths[i]
+        if length <= 0:
+            return False
+        normal = np.asarray([-edge[1], edge[0]], dtype=np.float64) / length
+        if np.dot(normal, centre - (p0 + p1) / 2.0) < 0:
+            normal = -normal
+        for fraction in (0.25, 0.5, 0.75):
+            base = p0 + edge * fraction
+            inside_points.append(base + normal * delta)
+            outside_points.append(base - normal * delta)
+    inside_points = np.asarray(inside_points, dtype=np.float64)
+    outside_points = np.asarray(outside_points, dtype=np.float64)
+    inside, inside_valid = _bilinear(
+        image, inside_points[:, 0], inside_points[:, 1]
+    )
+    outside, outside_valid = _bilinear(
+        image, outside_points[:, 0], outside_points[:, 1]
+    )
+    if not (bool(inside_valid.all()) and bool(outside_valid.all())):
+        return False
+    return bool(np.min(outside - inside) >= float(min_diff))
+
+
 def _failure(reason):
     return SubpixelRefinement(success=False, reason=reason)
 

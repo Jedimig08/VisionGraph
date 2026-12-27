@@ -377,10 +377,21 @@ class VisionPipelineTests(unittest.TestCase):
                 self.assertEqual(set(pipe.priors), set(priors))
             pipe.step(frame, now=1.0)
 
-        self.assertEqual(set(pipe.priors), {4})
+        # Only the checked sentinel corner (0) can miss; corners the
+        # rotation deliberately leaves unchecked keep their priors.
+        self.assertEqual(set(pipe.priors), {1, 2, 3, 4})
         self.assertEqual(
             pipe._full_check_remaining, pipeline.SENTINEL_FULL_CHECK_FRAMES
         )
+
+    def test_sentinel_rotation_keeps_all_corner_priors(self):
+        pipe, frame, _truth = self._sentinel_setup()
+        checked = set()
+        for index in range(pipeline.SENTINEL_ROTATION_FRAMES * 4):
+            pipe.step(frame, now=1.0 + index / 30.0)
+            checked.update(pipe.roi_debug["refinements"])
+        self.assertEqual(set(pipe.priors), {0, 1, 2, 3, 4})
+        self.assertEqual(checked, {0, 1, 2, 3, 4})
 
 
 if __name__ == "__main__":

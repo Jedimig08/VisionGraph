@@ -474,9 +474,22 @@ class VisionPipeline:
             else:
                 merged = {**self.priors, **fresh}
                 expired = False
+                # Only markers checked this frame can miss. In sentinel
+                # mode three corners are deliberately unchecked while the
+                # fourth is watched for SENTINEL_ROTATION_FRAMES frames;
+                # counting those frames as misses expired their priors
+                # (PRIOR_MISS_LIMIT < rotation), so only one corner was
+                # ever sentinel-checked.
+                checked = (
+                    set(int(marker_id) for marker_id in checked_ids)
+                    if checked_ids is not None
+                    else set(self.priors)
+                )
                 for marker_id in list(self.priors):
                     if marker_id in fresh:
                         self._prior_misses.pop(marker_id, None)
+                        continue
+                    if marker_id not in checked:
                         continue
                     misses = self._prior_misses.get(marker_id, 0) + 1
                     self._prior_misses[marker_id] = misses

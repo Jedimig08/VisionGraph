@@ -770,6 +770,68 @@ class GeometricDetectionTests(unittest.TestCase):
         self.assertEqual(set(np.asarray(ids).reshape(-1).tolist()), {0, 1, 2, 3, 4})
         self.assertEqual(len(corners), 5)
 
+    def test_geometric_roi_confirmed_corner_prior_skips_box_fallback(self):
+        # cornerSubPix can diverge onto the inner pattern while the prior
+        # corners are already correct; a corner prior that still confirms
+        # must not pay for full line-fit refinement.
+        frame, truth = self.make_frame()
+        detector = aruco.ArucoMarkerDetector(
+            roi_config=roi.RoiConfig(
+                enabled=True, geometric_detection=True
+            )
+        )
+        with mock.patch.object(
+            detector.cv2,
+            "cornerSubPix",
+            side_effect=lambda _gray, points, *_args, **_kwargs: points.__iadd__(20.0),
+        ), mock.patch.object(
+            subpixel_refiner,
+            "locate_square_in_box",
+            side_effect=AssertionError(
+                "confirmed corner prior should skip line-fit fallback"
+            ),
+        ):
+            corners, ids, _rejected = detector.detect(
+                frame, priors={0: truth[0].copy()}
+            )
+        self.assertEqual(set(np.asarray(ids).reshape(-1).tolist()), {0})
+        np.testing.assert_allclose(
+            corners[0].reshape(4, 2), truth[0], atol=1e-6
+        )
+
+    def test_geometric_roi_unconfirmed_corner_prior_still_falls_back(self):
+        frame, truth = self.make_frame()
+        detector = aruco.ArucoMarkerDetector(
+            roi_config=roi.RoiConfig(
+                enabled=True, geometric_detection=True
+            )
+        )
+        def fallback_locate(_gray, _box, approx_corners=None, config=None):
+            return subpixel_refiner.SubpixelRefinement(
+                success=True,
+                corners=np.asarray(approx_corners, dtype=np.float64),
+            )
+
+        with mock.patch.object(
+            detector.cv2,
+            "cornerSubPix",
+            side_effect=lambda _gray, points, *_args, **_kwargs: points.__iadd__(20.0),
+        ), mock.patch.object(
+            subpixel_refiner,
+            "confirm_marker_edges",
+            return_value=False,
+        ), mock.patch.object(
+            subpixel_refiner,
+            "locate_square_in_box",
+            side_effect=fallback_locate,
+        ) as locate:
+            corners, ids, _rejected = detector.detect(
+                frame, priors={0: truth[0].copy()}
+            )
+        self.assertEqual(locate.call_count, 1)
+        self.assertEqual(set(np.asarray(ids).reshape(-1).tolist()), {0})
+        self.assertEqual(len(corners), 1)
+
     def test_geometric_roi_accepts_dark_centered_markers(self):
         frame, truth = self.make_frame()
         detector = aruco.ArucoMarkerDetector(
