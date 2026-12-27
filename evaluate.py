@@ -201,6 +201,11 @@ def build_parser():
         help="correctness coverage threshold (default 0.8)",
     )
     parser.add_argument(
+        "--full-video",
+        action="store_true",
+        help="measure the whole clip instead of a fixed window",
+    )
+    parser.add_argument(
         "--measure-video-seconds",
         type=float,
         default=MEASURE_VIDEO_SECONDS,
@@ -486,7 +491,9 @@ class Recorder:
         calibration_timeout=CALIBRATION_TIMEOUT_SECONDS,
         clock=time.monotonic,
         measure_video_seconds=MEASURE_VIDEO_SECONDS,
+        full_video=False,
     ):
+        self.full_video = bool(full_video)
         self.camera_id = str(camera_id)
         self.live_source = "h264"
         self.measure_seconds = float(measure_seconds)
@@ -647,7 +654,10 @@ class Recorder:
             if frame is None:
                 state.stopped = True
                 state.stop_reason = "video ended"
-                state.failure_reason = "video ended before measurement window"
+                if not self.full_video:
+                    state.failure_reason = (
+                        "video ended before measurement window"
+                    )
                 self._tick()
                 return None
             source = args[0] if args else None
@@ -730,7 +740,9 @@ class Recorder:
         elif error is not None:
             status = "FAIL"
             reason = state.failure_reason or _error_text(error)
-        elif state.stop_reason != "measured":
+        elif state.stop_reason != "measured" and not (
+            self.full_video and state.stop_reason == "video ended"
+        ):
             status = "FAIL"
             reason = state.failure_reason or (
                 f"measurement did not reach {self.measure_seconds:g}s"
@@ -923,9 +935,14 @@ class BenchmarkUI(LiveProgress):
         self._write(self._summary_line(passed, failed))
 
     def _stage_line(self, index, run, state, now):
-        prefix = f"[{index}/{self.total}] {run.mode} {run.resolution} @{run.fps}fps:"
+        prefix = (
+            f"[{index}/{self.total}] {run.mode} {run.resolution} "
+            f"@{run.fps:.1f}fps:"
+        )
         if state is not None and state.measuring and state.measured_start is not None:
             elapsed = max(0.0, now - state.measured_start)
+            if self.measure_seconds == float("inf"):
+                return f"{prefix} measuring {elapsed:04.1f}s (full video)"
             return (
                 f"{prefix} measuring "
                 f"{elapsed:04.1f}/{self.measure_seconds:.1f}s"
@@ -1213,10 +1230,15 @@ def main(argv=None):
         camera_id,
         measure_seconds=MEASURE_SECONDS,
         calibration_timeout=args.calibration_timeout,
-        measure_video_seconds=args.measure_video_seconds,
+        measure_video_seconds=(
+            float("inf") if args.full_video else args.measure_video_seconds
+        ),
+        full_video=args.full_video,
     )
     ui = BenchmarkUI(
-        measure_seconds=MEASURE_SECONDS,
+        measure_seconds=(
+            float("inf") if args.full_video else MEASURE_SECONDS
+        ),
         calibration_timeout=args.calibration_timeout,
     )
     ui.announce(len(runs))
@@ -1243,7 +1265,11 @@ def main(argv=None):
                 bitrate=args.bitrate,
                 verdict=not args.live,
                 min_coverage=args.min_coverage,
-                measure_video_seconds=args.measure_video_seconds,
+                measure_video_seconds=(
+                    float("inf")
+                    if args.full_video
+                    else args.measure_video_seconds
+                ),
             )
     finally:
         uninstall_instrumentation()

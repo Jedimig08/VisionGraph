@@ -48,6 +48,7 @@ def verdict_reasons(observation, mode, min_coverage, measure_seconds):
 
     if (
         observation.extra.get("measure_started")
+        and measure_seconds != float("inf")
         and observation.measured_video_seconds < measure_seconds
     ):
         if observation.stop_reason == "video ended":
