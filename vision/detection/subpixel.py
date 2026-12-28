@@ -368,63 +368,50 @@ def _all_edge_points(gray, points, config):
     return [transition[index][has_peak[index]] for index in range(4)], ""
 
 
-def _fast_median(values):
-    count = values.size
-    if count == 0:
-        return 0.0
-    middle = count // 2
-    partitioned = np.partition(values, middle)
-    if count % 2:
-        return float(partitioned[middle])
-    return 0.5 * (float(partitioned[middle - 1]) + float(partitioned[middle]))
-
-
-def _direction_and_residuals(centred):
-    """Principal direction of centred points and residuals from that line."""
-    x = centred[:, 0]
-    y = centred[:, 1]
-    sxx = float(x @ x)
-    sxy = float(x @ y)
-    syy = float(y @ y)
-    theta = 0.5 * math.atan2(2.0 * sxy, sxx - syy)
-    direction = np.asarray([math.cos(theta), math.sin(theta)], dtype=np.float64)
-    residuals = np.abs(y * direction[0] - x * direction[1])
-    return direction, residuals, sxx + syy
-
-
 def _fit_line(points, config):
-    if len(points) < config.min_inliers_per_edge:
+    pts = [(float(p[0]), float(p[1])) for p in points]
+    if len(pts) < config.min_inliers_per_edge:
         return None
-    centroid = points.sum(axis=0) / len(points)
-    centred = points - centroid
-    direction, residuals, spread = _direction_and_residuals(centred)
+
+    def fit(sel):
+        n = len(sel)
+        cx = sum(p[0] for p in sel) / n
+        cy = sum(p[1] for p in sel) / n
+        sxx = sxy = syy = 0.0
+        centred = []
+        for px, py in sel:
+            dx, dy = px - cx, py - cy
+            centred.append((dx, dy))
+            sxx += dx * dx; sxy += dx * dy; syy += dy * dy
+        theta = 0.5 * math.atan2(2.0 * sxy, sxx - syy)
+        dirx, diry = math.cos(theta), math.sin(theta)
+        residuals = [abs(dy * dirx - dx * diry) for dx, dy in centred]
+        return (cx, cy), (dirx, diry), residuals, sxx + syy
+
+    def median(values):
+        ordered = sorted(values)
+        m = len(ordered) // 2
+        return ordered[m] if len(ordered) % 2 else 0.5 * (ordered[m-1] + ordered[m])
+
+    centroid, direction, residuals, spread = fit(pts)
     if spread < 1e-18:
         return None
-
-    median = _fast_median(residuals)
-    mad = _fast_median(np.abs(residuals - median))
-    sigma = 1.4826 * mad
-    cutoff = max(0.5, min(config.max_fit_error_px, median + 3.0 * sigma))
-    inlier_mask = residuals <= cutoff
-    inliers = points[inlier_mask]
+    med = median(residuals)
+    mad = median([abs(r - med) for r in residuals])
+    cutoff = max(0.5, min(config.max_fit_error_px, med + 3.0 * 1.4826 * mad))
+    inliers = [p for p, r in zip(pts, residuals) if r <= cutoff]
     if len(inliers) < config.min_inliers_per_edge:
         return None
-
-    if len(inliers) != len(points):
-        # Refit on survivors only when the outlier pass actually rejected
-        # something; with all points kept the refit is the identical line.
-        centroid = inliers.sum(axis=0) / len(inliers)
-        centred = inliers - centroid
-        direction, residuals, _spread = _direction_and_residuals(centred)
-    rms_error = float(math.sqrt(float(residuals @ residuals) / residuals.size))
+    if len(inliers) != len(pts):
+        centroid, direction, residuals, _ = fit(inliers)
+    rms_error = math.sqrt(sum(r*r for r in residuals) / len(residuals))
     if rms_error > config.max_fit_error_px:
         return None
-
     return _FittedLine(
-        point=centroid,
-        direction=direction,
+        point=np.asarray(centroid, dtype=np.float64),
+        direction=np.asarray(direction, dtype=np.float64),
         rms_error_px=rms_error,
-        inlier_fraction=len(inliers) / len(points),
+        inlier_fraction=len(inliers) / len(pts),
     )
 
 
