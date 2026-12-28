@@ -51,7 +51,19 @@ class ModeSpecTests(unittest.TestCase):
         self.assertFalse(cases.mode_kwargs("previous")["roi_detection"])
         self.assertEqual(
             cases.MODES,
-            tuple((spec.name, spec.flags) for spec in cases.MODE_SPECS),
+            tuple(
+                (spec.name, spec.flags)
+                for spec in cases.MODE_SPECS
+                if spec.name in cases.DEFAULT_MODES
+            ),
+        )
+        # Opt-in no-sentinel mode: selectable, not in the default run.
+        self.assertFalse(
+            cases.mode_kwargs("geometric-no-sentinel")["sentinel_enabled"]
+        )
+        self.assertEqual(
+            cases.resolve_modes("geometric-no-sentinel"),
+            ("geometric-no-sentinel",),
         )
 
     def test_resolve_modes(self):

@@ -40,12 +40,14 @@ class ModeSpec:
     roi_detection: bool = False
     previous_with_roi: bool = False
     geometric_detection: bool = False
+    sentinel_enabled: bool = True
 
     def pipeline_kwargs(self):
         return {
             "roi_detection": self.roi_detection,
             "previous_with_roi": self.previous_with_roi,
             "geometric_detection": self.geometric_detection,
+            "sentinel_enabled": self.sentinel_enabled,
         }
 
 
@@ -63,11 +65,26 @@ MODE_SPECS = (
         roi_detection=True,
         geometric_detection=True,
     ),
+    # Geometric with no sentinel: assumes the board/phone never moves
+    # after calibration, so only the carriage is ever tracked.
+    ModeSpec(
+        "geometric-no-sentinel",
+        ("--roi-detection", "--geometric-detection", "--no-sentinel"),
+        roi_detection=True,
+        geometric_detection=True,
+        sentinel_enabled=False,
+    ),
 )
 
-# Legacy (name, flags) pairs, kept so both adapters expose the same MODES.
-MODES = tuple((spec.name, spec.flags) for spec in MODE_SPECS)
-DEFAULT_MODES = tuple(spec.name for spec in MODE_SPECS)
+# Opt-in modes (geometric-no-sentinel) are selectable by name but are not
+# part of the default/all run.
+DEFAULT_MODES = ("previous", "previous-with-ROI", "geometric")
+# Legacy (name, flags) pairs for the default modes.
+MODES = tuple(
+    (spec.name, spec.flags)
+    for spec in MODE_SPECS
+    if spec.name in DEFAULT_MODES
+)
 _SPECS_BY_NAME = {spec.name: spec for spec in MODE_SPECS}
 
 
@@ -93,7 +110,7 @@ def resolve_modes(values):
         if len(values) != 1:
             raise ValueError("--mode all cannot be combined with other modes")
         return DEFAULT_MODES
-    unknown = set(values) - set(DEFAULT_MODES)
+    unknown = set(values) - {spec.name for spec in MODE_SPECS}
     if unknown:
         raise ValueError(
             "unknown detection mode(s): " + ", ".join(sorted(unknown))
@@ -101,7 +118,9 @@ def resolve_modes(values):
     return values
 
 
-def rotated_mode_specs(offset, modes=MODE_SPECS):
+def rotated_mode_specs(offset, modes=None):
+    if modes is None:
+        modes = tuple(_SPECS_BY_NAME[name] for name in DEFAULT_MODES)
     """Mode specs rotated by ``offset`` to reduce ordering bias."""
     modes = tuple(modes)
     if not modes:

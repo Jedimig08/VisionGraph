@@ -112,6 +112,7 @@ class VisionPipeline:
         previous_with_roi=False,
         geometric_detection=False,
         marker_size_ratio=1.8,
+        sentinel_enabled=True,
     ):
         self.area_width = float(area_width)
         self.area_height = float(area_height)
@@ -134,6 +135,9 @@ class VisionPipeline:
         self.previous_with_roi = bool(previous_with_roi)
         self.geometric_detection = bool(geometric_detection)
         self.marker_size_ratio = float(marker_size_ratio)
+        # False = assume the board/phone never moves after calibration:
+        # track the carriage only, never sentinel-check the corners.
+        self.sentinel_enabled = bool(sentinel_enabled)
         self.bootstrap_priors = None
         self.bootstrap_ready = False
         self.carriage_seed = None
@@ -410,6 +414,14 @@ class VisionPipeline:
         checked_ids = None
         sentinel = None
         if (
+            self.geometric_detection
+            and not self.sentinel_enabled
+            and self.priors
+            and getattr(self.tracker, "calibration_sources", None)
+        ):
+            corner_ids = ()
+            checked_ids = (4,)
+        elif (
             self.geometric_detection
             and self.priors
             and getattr(self.tracker, "calibration_sources", None)

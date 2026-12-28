@@ -180,7 +180,7 @@ def build_parser():
     parser.add_argument(
         "--mode",
         nargs="+",
-        choices=[*eval_cases.DEFAULT_MODES, "all"],
+        choices=[*(spec.name for spec in eval_cases.MODE_SPECS), "all"],
         default=None,
         metavar="MODE",
         help="detection mode(s) to evaluate (default all three)",
@@ -435,7 +435,7 @@ class RunState:
     def __init__(self, run):
         self.run = run
         self.video_mode = bool(run.video)
-        self.roi_mode = run.mode in ("previous-with-ROI", "geometric")
+        self.roi_mode = eval_cases.mode_spec(run.mode).roi_detection
         self.calibration_started = None
         self.measured_start = None
         self.measured_end = None

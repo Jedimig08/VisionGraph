@@ -108,6 +108,12 @@ def build_parser():
     parser.add_argument("--roi-detection", action="store_true")
     parser.add_argument("--previous-with-roi", action="store_true")
     parser.add_argument("--geometric-detection", action="store_true")
+    parser.add_argument(
+        "--no-sentinel",
+        action="store_true",
+        help="assume the board/phone never moves after calibration; "
+        "track the carriage only, never sentinel-check the corners",
+    )
     parser.add_argument("--marker-size-ratio", type=float, default=1.8)
     parser.add_argument("--threaded-source", action="store_true")
     argv_config.add_arguments(parser, marker_area=True, limit=True)
@@ -368,6 +374,7 @@ def main(argv=None):
         previous_with_roi=args.previous_with_roi,
         geometric_detection=args.geometric_detection,
         marker_size_ratio=args.marker_size_ratio,
+        sentinel_enabled=not args.no_sentinel,
     )
     output_size = pipe.output_size
     if working_area is not None:
