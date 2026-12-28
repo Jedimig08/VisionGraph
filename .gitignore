@@ -224,3 +224,4 @@ videos/
 *.mov
 *.mkv
 *.m4v
+native/librefine.so

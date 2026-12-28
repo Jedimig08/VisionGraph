@@ -601,6 +601,26 @@ def refine_marker_corners(frame, corners, config=None):
     except (TypeError, ValueError):
         return _failure("invalid frame")
 
+    # Optional C accelerator: same maths, identical corners, much faster
+    # on weak CPUs. Falls back to the Python path below when the native
+    # library is not built or refinement fails.
+    try:
+        from vision.detection.crefine import refine_corners_c
+
+        accelerated = refine_corners_c(gray, points, config)
+    except Exception:
+        accelerated = None
+    if accelerated is not None:
+        refined, rms_error, edge_rms = accelerated
+        shifts = np.linalg.norm(refined - points, axis=1)
+        return SubpixelRefinement(
+            success=True,
+            corners=refined,
+            rms_error_px=rms_error,
+            edge_rms_px=edge_rms,
+            max_corner_shift_px=float(shifts.max()),
+        )
+
     all_edge_points, reason = _all_edge_points(gray, points, config)
     if all_edge_points is None:
         return _failure(reason)
