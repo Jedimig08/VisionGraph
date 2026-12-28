@@ -14,6 +14,7 @@ class VisionPipelineTests(unittest.TestCase):
         pipe.tracker = mock.Mock()
         pipe.pose = mock.Mock()
         pipe.detector.detect.return_value = ("corners", "ids", 2)
+        pipe.detector.last_carriage_gray = None
         pipe.tracker.update.return_value = "tracker-result"
         pipe.pose.update.return_value = "pose-estimate"
         return pipe
@@ -30,7 +31,7 @@ class VisionPipelineTests(unittest.TestCase):
             "corners", "ids", 2, frame.shape, now=1.0
         )
         pipe.pose.update.assert_any_call(
-            "tracker-result", frame=frame, now=1.0
+            "tracker-result", frame=frame, now=1.0, gray_roi=None
         )
         self.assertEqual(first.result, "tracker-result")
         self.assertEqual(first.estimate, "pose-estimate")

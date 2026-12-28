@@ -14,7 +14,7 @@ command motors.
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 import time
 
@@ -253,9 +253,31 @@ class PoseEstimator:
             raise ValueError("calibration homography is degenerate")
         return projected[:, :2] / scale[:, None]
 
-    def _refine_corners(self, frame, corners, config):
+    def _refine_corners(self, frame, corners, config, gray_roi=None):
         points = np.asarray(corners, dtype=np.float64).reshape(-1, 2)
         margin = float(config.search_radius_px) + float(config.max_corner_shift_px) + 4.0
+        if gray_roi is not None:
+            # Reuse detection's grayscale carriage crop when it contains
+            # the corners plus the full search margin: same pixels, no
+            # second grayscale conversion.
+            gray, (bx, by, bw, bh) = gray_roi
+            local = points - np.asarray([bx, by], dtype=np.float64)
+            if (
+                np.all(local[:, 0] >= margin)
+                and np.all(local[:, 1] >= margin)
+                and np.all(local[:, 0] <= bw - margin)
+                and np.all(local[:, 1] <= bh - margin)
+            ):
+                result = subpixel_refiner.refine_marker_corners(
+                    gray, local, config
+                )
+                if result.success and result.corners is not None:
+                    return replace(
+                        result,
+                        corners=result.corners
+                        + np.asarray([bx, by], dtype=np.float64),
+                    )
+                return result
         try:
             box = _roi.refine_box_for_corners(points, frame.shape, margin)
         except (AttributeError, IndexError, TypeError, ValueError):
@@ -269,7 +291,7 @@ class PoseEstimator:
             )
         return subpixel_refiner.refine_marker_corners(frame, points, config)
 
-    def update(self, tracker_result, frame=None, now=None):
+    def update(self, tracker_result, frame=None, now=None, gray_roi=None):
         """Update from a ``TrackerResult`` and return a ``PoseEstimate``.
 
         When ``frame`` is supplied and subpixel refinement is enabled, the
@@ -340,6 +362,7 @@ class PoseEstimator:
                     frame,
                     measured_corners,
                     config.subpixel,
+                    gray_roi=gray_roi,
                 )
                 if refinement.success:
                     measured_corners = refinement.corners

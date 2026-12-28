@@ -87,6 +87,9 @@ class ArucoMarkerDetector:
         self.config = DetectionConfig() if config is None else config
         self.roi_config = RoiConfig() if roi_config is None else roi_config
         self.last_roi_debug = None
+        # (gray_crop, box) for marker 4 from the latest geometric detect,
+        # so pose refinement can reuse it instead of grayscaling again.
+        self.last_carriage_gray = None
         self.dictionary = cv2_module.aruco.getPredefinedDictionary(
             cv2_module.aruco.DICT_4X4_50
         )
@@ -150,6 +153,7 @@ class ArucoMarkerDetector:
     def detect(self, frame, priors=None, corner_ids=None):
         roi_config = getattr(self, "roi_config", RoiConfig())
         self.last_roi_debug = None
+        self.last_carriage_gray = None
         if roi_config.enabled:
             if not priors:
                 self.last_roi_debug = {
@@ -228,6 +232,8 @@ class ArucoMarkerDetector:
             gray = subpixel_refiner._to_grayscale(
                 frame_array[by:by + bh, bx:bx + bw]
             )
+            if marker_id == 4:
+                self.last_carriage_gray = (gray, box)
             offset = np.asarray([bx, by], dtype=np.float64)
             points = np.asarray(prior - offset, dtype=np.float32).reshape(-1, 1, 2)
             self.cv2.cornerSubPix(gray, points, (window, window), (0, 0), criteria)

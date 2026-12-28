@@ -519,7 +519,12 @@ class VisionPipeline:
                 self.priors = merged
                 if expired:
                     self._full_check_remaining = SENTINEL_FULL_CHECK_FRAMES
-        estimate = self.pose.update(result, frame=frame, now=now)
+        estimate = self.pose.update(
+            result,
+            frame=frame,
+            now=now,
+            gray_roi=getattr(self.detector, "last_carriage_gray", None),
+        )
         self.seq += 1
         return Step(result=result, estimate=estimate, seq=self.seq, now=now)
 
