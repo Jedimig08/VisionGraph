@@ -73,7 +73,7 @@ def _validate_detection_modes(parser, args):
 
 
 def _validate_source_options(parser, args):
-    if args.bitrate <= 0:
+    if args.bitrate is not None and args.bitrate <= 0:
         parser.error("--bitrate must be a positive integer")
 
 
@@ -85,8 +85,9 @@ def build_parser():
     parser.add_argument(
         "--bitrate",
         type=int,
-        default=camera_select.DEFAULT_H264_BITRATE,
-        help="H.264 target bitrate in bits per second",
+        default=None,
+        help="H.264 target bitrate in bits per second "
+        "(default: scaled to resolution and fps)",
     )
     parser.add_argument("--video", help="local video file for --source video")
     parser.add_argument(
@@ -353,7 +354,10 @@ def main(argv=None):
             except (RuntimeError, ValueError) as exc:
                 parser.error(str(exc))
             source = sources.H264WebSocketSource(stream_url)
-            source_label = f"H.264 at {args.bitrate} bps"
+            effective = args.bitrate or camera_select.scaled_bitrate(
+                width, height, requested_fps
+            )
+            source_label = f"H.264 at {effective} bps"
         else:
             stream_url = camera_select.stream_url(
                 camera, width, height, requested_fps

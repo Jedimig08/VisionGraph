@@ -50,6 +50,8 @@ class VisionProcessor:
         roi_detection=False,
         previous_with_roi=False,
         geometric_detection=False,
+        no_sentinel=False,
+        bitrate=None,
         marker_size_ratio=1.8,
         debug_roi=False,
     ):
@@ -65,6 +67,8 @@ class VisionProcessor:
         self.roi_detection = bool(roi_detection)
         self.previous_with_roi = bool(previous_with_roi)
         self.geometric_detection = bool(geometric_detection)
+        self.no_sentinel = bool(no_sentinel)
+        self.bitrate = int(bitrate) if bitrate else None
         self.marker_size_ratio = float(marker_size_ratio)
         self.debug_roi = bool(debug_roi)
         self.reader = state_store.StateReader(self.state_path)
@@ -172,6 +176,10 @@ class VisionProcessor:
                 command += ["--previous-with-roi"]
             if self.geometric_detection:
                 command += ["--geometric-detection"]
+            if self.no_sentinel:
+                command += ["--no-sentinel"]
+        if self.bitrate:
+            command += ["--bitrate", str(self.bitrate)]
         command += ["--marker-size-ratio", f"{self.marker_size_ratio:g}"]
         if self.debug_roi:
             command += ["--debug-roi"]
@@ -276,6 +284,8 @@ def main(argv=None):
     parser.add_argument("--roi-detection", action="store_true")
     parser.add_argument("--previous-with-roi", action="store_true")
     parser.add_argument("--geometric-detection", action="store_true")
+    parser.add_argument("--no-sentinel", action="store_true")
+    parser.add_argument("--bitrate", type=int, default=None)
     parser.add_argument("--marker-size-ratio", type=float, default=1.8)
     parser.add_argument("--debug-roi", action="store_true")
     argv_config.add_arguments(parser)
@@ -297,6 +307,8 @@ def main(argv=None):
         roi_detection=args.roi_detection,
         previous_with_roi=args.previous_with_roi,
         geometric_detection=args.geometric_detection,
+        no_sentinel=args.no_sentinel,
+        bitrate=args.bitrate,
         marker_size_ratio=args.marker_size_ratio,
         debug_roi=args.debug_roi,
     )

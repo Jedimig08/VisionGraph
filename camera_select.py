@@ -17,6 +17,18 @@ MODERATE_FPS = 15
 MODERATE_WIDTH = 640
 MODERATE_HEIGHT = 480
 DEFAULT_H264_BITRATE = 8_000_000
+# Bits per pixel per frame. A fixed bitrate starves high resolutions:
+# at 4000x3000 the old 8 Mbps smeared marker edges and angle jitter
+# tripled vs 30 Mbps (measured live 2026-12-28). Scale with pixels,
+# floored at the old default, capped at CommandHub's 50 Mbps clamp.
+BITRATE_BITS_PER_PIXEL_FRAME = 0.09
+MAX_H264_BITRATE = 50_000_000
+
+
+def scaled_bitrate(width, height, fps):
+    """H.264 bitrate scaled to resolution and frame rate."""
+    scaled = int(width) * int(height) * float(fps) * BITRATE_BITS_PER_PIXEL_FRAME
+    return int(max(DEFAULT_H264_BITRATE, min(MAX_H264_BITRATE, scaled)))
 HUB_HTTP_TIMEOUT_SECONDS = 5.0
 HUB_RETRY_SECONDS = 3.0
 
@@ -163,10 +175,12 @@ def h264_url(
     width=MODERATE_WIDTH,
     height=MODERATE_HEIGHT,
     fps=MODERATE_FPS,
-    bitrate=DEFAULT_H264_BITRATE,
+    bitrate=None,
 ):
     """Build the CommandHub H.264 WebSocket URL for a camera."""
     rate = validate_h264_fps(fps)
+    if bitrate is None:
+        bitrate = scaled_bitrate(width, height, rate)
     rate_bits = validate_bitrate(bitrate)
     parts = urllib.parse.urlsplit(discovery.app_url())
     scheme = {

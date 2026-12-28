@@ -257,15 +257,14 @@ class ArgvMappingTests(unittest.TestCase):
 class MatrixTests(unittest.TestCase):
     def test_covers_all_modes_and_fps(self):
         runs = benchmark.build_run_matrix(["640x480"])
-        self.assertEqual(
-            {run.mode for run in runs},
-            {"previous", "previous-with-ROI", "geometric"},
-        )
+        self.assertEqual({run.mode for run in runs}, {"geometric"})
         self.assertEqual({run.fps for run in runs}, {30})
-        self.assertEqual(len(runs), 3)
+        self.assertEqual(len(runs), 1)
 
     def test_modes_rotate_per_resolution_fps_pair(self):
-        runs = benchmark.build_run_matrix(["640x480", "800x600"])
+        runs = benchmark.build_run_matrix(
+            ["640x480", "800x600"], modes=benchmark.MODES
+        )
         self.assertEqual(runs[0].mode, "previous")
         self.assertEqual(runs[3].mode, "previous-with-ROI")
 
@@ -598,11 +597,11 @@ class VideoMatrixTests(unittest.TestCase):
                 runs = benchmark.build_video_run_matrix(
                     [video], fit="stretch", all_resolutions=True
                 )
-        self.assertEqual(len(runs), 2 * 3)
+        self.assertEqual(len(runs), 2 * 1)
         self.assertEqual(
             {run.resolution for run in runs}, {"640x480", "1280x720"}
         )
-        self.assertEqual({run.mode for run in runs}, set(dict(benchmark.MODES)))
+        self.assertEqual({run.mode for run in runs}, {"geometric"})
         self.assertTrue(all(run.video == str(video) for run in runs))
         self.assertTrue(all(run.video_fps == 15.0 for run in runs))
         self.assertTrue(
@@ -810,7 +809,7 @@ class VideoRecorderTests(unittest.TestCase):
                 )
 
         self.assertEqual(result, 0)
-        self.assertEqual(len(captured["runs"]), 2 * 3 * 1)
+        self.assertEqual(len(captured["runs"]), 2 * 1 * 1)
         self.assertEqual(captured["camera_id"], "2")
         self.assertEqual(captured["marker_area"], (210.0, 297.0))
 

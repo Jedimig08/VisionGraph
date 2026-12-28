@@ -169,6 +169,16 @@ class H264UrlTests(unittest.TestCase):
             url = camera_select.h264_url({"id": "2"}, 640, 480, 30)
         self.assertIn("bitrate=8000000", url)
 
+    def test_bitrate_scales_with_pixels(self):
+        self.assertEqual(camera_select.scaled_bitrate(960, 720, 30), 8_000_000)
+        self.assertEqual(camera_select.scaled_bitrate(4000, 3000, 30), 32_400_000)
+        self.assertEqual(camera_select.scaled_bitrate(4000, 3000, 60), 50_000_000)
+        with mock.patch.object(
+            camera_select.discovery, "app_url", return_value="http://hub"
+        ):
+            url = camera_select.h264_url({"id": "2"}, 4000, 3000, 30)
+        self.assertIn("bitrate=32400000", url)
+
 
 if __name__ == "__main__":
     unittest.main()

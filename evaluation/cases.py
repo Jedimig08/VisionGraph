@@ -76,14 +76,15 @@ MODE_SPECS = (
     ),
 )
 
-# Opt-in modes (geometric-no-sentinel) are selectable by name but are not
-# part of the default/all run.
-DEFAULT_MODES = ("previous", "previous-with-ROI", "geometric")
+# Geometric is the default run. --mode all runs the three baseline modes.
+# Opt-in modes (geometric-no-sentinel) are selectable by name only.
+DEFAULT_MODES = ("geometric",)
+ALL_MODES = ("previous", "previous-with-ROI", "geometric")
 # Legacy (name, flags) pairs for the default modes.
 MODES = tuple(
     (spec.name, spec.flags)
     for spec in MODE_SPECS
-    if spec.name in DEFAULT_MODES
+    if spec.name in ALL_MODES
 )
 _SPECS_BY_NAME = {spec.name: spec for spec in MODE_SPECS}
 
@@ -109,7 +110,7 @@ def resolve_modes(values):
     if "all" in values:
         if len(values) != 1:
             raise ValueError("--mode all cannot be combined with other modes")
-        return DEFAULT_MODES
+        return ALL_MODES
     unknown = set(values) - {spec.name for spec in MODE_SPECS}
     if unknown:
         raise ValueError(

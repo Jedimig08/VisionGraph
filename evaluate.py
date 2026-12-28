@@ -183,7 +183,7 @@ def build_parser():
         choices=[*(spec.name for spec in eval_cases.MODE_SPECS), "all"],
         default=None,
         metavar="MODE",
-        help="detection mode(s) to evaluate (default all three)",
+        help="detection mode(s) to evaluate (default geometric; all = previous, previous-with-ROI, geometric)",
     )
     parser.add_argument(
         "--all-resolutions",
@@ -285,7 +285,7 @@ def select_target_camera(args, parser=None):
     return camera, resolutions
 
 
-def build_run_matrix(resolutions, fps_targets=FPS_TARGETS, modes=MODES):
+def build_run_matrix(resolutions, fps_targets=FPS_TARGETS, modes=(('geometric', dict(MODES)['geometric']),)):
     """Build the full matrix, rotating mode order per resolution/FPS pair."""
     runs = []
     combo = 0
