@@ -9,7 +9,10 @@ import corner_capture
 import corner_session
 
 RAW_640 = bytes(640 * 480)
-NAL = b"\x00\x00\x00\x01\x65" + bytes(100)  # VCL NAL, type 5
+NAL = b"\x00\x00\x00\x01\x65" + bytes(100)  # VCL NAL, type 5 (IDR)
+SPS = b"\x00\x00\x00\x01\x67" + bytes(20)   # NAL type 7
+PPS = b"\x00\x00\x00\x01\x68" + bytes(10)   # NAL type 8
+NON_IDR = b"\x00\x00\x00\x01\x41" + bytes(50)  # NAL type 1
 
 
 class FakeClock:
@@ -70,7 +73,9 @@ def raw_events(clock, kept_frames, frame=RAW_640, step=0.02):
 
 
 def h264_events(clock, kept_messages=60, step=0.02):
-    events = [(0.5, NAL), (0.5, NAL)]
+    # SPS/PPS arrive at connect, inside warmup; kept recording starts
+    # at the first IDR at warmup end (t=101).
+    events = [(0.5, SPS + PPS), (0.5, NAL)]
     events += [(step, NAL)] * (kept_messages - 1)
     return FakeSocket(events, clock)
 
@@ -99,12 +104,13 @@ def fake_probe(path):
 
 
 class CaptureSessionTests(unittest.TestCase):
-    def run_quality(self, directory, connect, clock, **arg_overrides):
+    def run_quality(self, directory, connect, clock, remux=fake_remux,
+                    **arg_overrides):
         args = make_args(directory, **arg_overrides)
         return corner_capture.run_session(
             args, "quality", connect=connect, clock=clock,
             sleep=lambda seconds: None, printer=lambda *a: None,
-            remux=fake_remux, probe=fake_probe, run_preflight=False,
+            remux=remux, probe=fake_probe, run_preflight=False,
         )
 
     def test_quality_group_end_to_end(self):
@@ -226,6 +232,93 @@ class CaptureSessionTests(unittest.TestCase):
             self.assertEqual(summary["status"], "complete")
             self.assertEqual(summary["completed"], 4)
             self.assertIn("smoke-test", summary["session_id"])
+
+
+class H264WarmupGateTests(unittest.TestCase):
+    def test_recording_starts_at_first_idr_with_cached_sps_pps(self):
+        clock = FakeClock()
+        # Colour cell: SPS/PPS + non-IDR in warmup, one non-IDR in the
+        # kept window before the first IDR, then IDR + 9 slices.
+        colour = FakeSocket(
+            [(0.5, SPS + PPS), (0.4, NON_IDR), (0.2, NON_IDR),
+             (0.02, NAL)] + [(0.05, NON_IDR)] * 9,
+            clock,
+        )
+        connect = FakeConnect([
+            raw_events(clock, 55), colour, h264_events(clock),
+            raw_events(clock, 31),
+        ])
+        remux_calls = []
+
+        def recording_remux(part, provisional, fps, frame_times):
+            remux_calls.append((
+                Path(part).name, Path(provisional).name,
+                Path(part).read_bytes(), list(frame_times),
+            ))
+            Path(provisional).write_bytes(b"fake-mp4")
+
+        with tempfile.TemporaryDirectory() as directory:
+            args = make_args(directory)
+            summary = corner_capture.run_session(
+                args, "quality", connect=connect, clock=clock,
+                sleep=lambda s: None, printer=lambda *a: None,
+                remux=recording_remux, probe=fake_probe,
+                run_preflight=False,
+            )
+            self.assertEqual(summary["status"], "complete")
+            part_name, provisional_name, written, frame_times = remux_calls[0]
+            # Temp input ends in .h264 for PyAV format detection.
+            self.assertTrue(part_name.endswith(".part.h264"), part_name)
+            self.assertTrue(provisional_name.endswith(".mp4"),
+                            provisional_name)
+            # Written stream starts SPS, PPS, IDR exactly once.
+            self.assertTrue(written.startswith(SPS + PPS + NAL))
+            self.assertEqual(written.count(SPS), 1)
+            self.assertEqual(written.count(PPS), 1)
+            # Frame times count only from the IDR: 1 IDR + 9 slices.
+            self.assertEqual(len(frame_times), 10)
+            sidecars = [json.loads(p.read_text())
+                        for p in Path(summary["session_dir"]).glob("*.json")
+                        if p.name != "session.json"]
+            colour_sidecar = next(
+                s for s in sidecars if s["transport"] == "h264-colour")
+            # 2 warmup + 1 pre-IDR kept-window message discarded.
+            self.assertEqual(colour_sidecar["discarded_messages"], 3)
+            self.assertEqual(colour_sidecar["message_count"], 10)
+            self.assertEqual(colour_sidecar["byte_count"], len(written))
+            self.assertEqual(colour_sidecar["frames"], 10)
+
+    def test_missing_sps_pps_at_first_idr_fails_clearly(self):
+        recorder = corner_capture._H264Recorder()
+        recorder(NON_IDR, False)
+        with self.assertRaises(corner_capture.CaptureError) as caught:
+            recorder(NAL, True)
+        self.assertIn("without SPS", str(caught.exception))
+        recorder = corner_capture._H264Recorder()
+        recorder(SPS, False)
+        with self.assertRaises(corner_capture.CaptureError) as caught:
+            recorder(NAL, True)
+        self.assertIn("without PPS", str(caught.exception))
+
+    def test_in_band_sps_pps_with_idr_not_duplicated(self):
+        recorder = corner_capture._H264Recorder()
+        recorder(SPS + PPS, False)  # warmup, cached
+        kept, payload = recorder(SPS + PPS + NAL, True)
+        self.assertTrue(kept)
+        self.assertEqual(payload, SPS + PPS + NAL)
+        # Later in-band repeats pass through untouched.
+        kept, payload = recorder(SPS + PPS + NAL, True)
+        self.assertEqual(payload, SPS + PPS + NAL)
+
+    def test_multi_nal_warmup_message_caches_sps_pps(self):
+        recorder = corner_capture._H264Recorder()
+        kept, _payload = recorder(SPS + PPS + NAL, False)
+        self.assertFalse(kept)
+        kept, _payload = recorder(NON_IDR, True)
+        self.assertFalse(kept)  # pre-IDR in kept window: discarded
+        kept, payload = recorder(NAL, True)
+        self.assertTrue(kept)
+        self.assertEqual(payload, SPS + PPS + NAL)
 
 
 class SustainedTests(unittest.TestCase):

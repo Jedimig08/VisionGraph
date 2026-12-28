@@ -209,12 +209,16 @@ def collect(url, *, connect, clock, warmup_seconds, seconds, is_frame,
             on_message, min_frames=0, max_seconds=None,
             stop_at_min_frames=False, idle_timeout=10.0, sleep=time.sleep,
             connect_attempts=CONNECT_ATTEMPTS,
-            retry_delays=CONNECT_RETRY_DELAYS):
+            retry_delays=CONNECT_RETRY_DELAYS, transform=None):
     """Receive messages, discarding warmup, until the cell is satisfied.
 
     Stops at ``seconds`` of kept data once ``min_frames`` frames arrived,
     or at ``max_seconds`` regardless. ``on_message(data, kept)`` may raise
     CaptureError to fail the cell (raw length validation lives there).
+    ``transform(data, kept_by_time) -> (kept, payload)`` may further gate
+    or rewrite messages (H.264 SPS/PPS + first-IDR gating lives there);
+    stats count only the payload actually kept. A transform with a
+    ``reset()`` method is reset before each connection attempt.
 
     A stream that closes/errors before any kept frame is retried with
     backoff (CommandHub pipeline-switch race, smoke test 2026-12-28);
@@ -228,6 +232,9 @@ def collect(url, *, connect, clock, warmup_seconds, seconds, is_frame,
     try:
         for attempt in range(1, int(connect_attempts) + 1):
             stats.connection_attempts = attempt
+            reset = getattr(transform, "reset", None)
+            if callable(reset):
+                reset()
             try:
                 _collect_once(
                     url, stats, connect=connect, clock=clock,
@@ -235,7 +242,7 @@ def collect(url, *, connect, clock, warmup_seconds, seconds, is_frame,
                     is_frame=is_frame, on_message=on_message,
                     min_frames=min_frames, max_seconds=max_seconds,
                     stop_at_min_frames=stop_at_min_frames,
-                    idle_timeout=idle_timeout,
+                    idle_timeout=idle_timeout, transform=transform,
                 )
                 return stats
             except _StreamEnded:
@@ -256,7 +263,7 @@ def collect(url, *, connect, clock, warmup_seconds, seconds, is_frame,
 
 def _collect_once(url, stats, *, connect, clock, warmup_seconds, seconds,
                   is_frame, on_message, min_frames, max_seconds,
-                  stop_at_min_frames, idle_timeout):
+                  stop_at_min_frames, idle_timeout, transform=None):
     started = float(clock())
     warmup_end = started + float(warmup_seconds)
     deadline = warmup_end + float(seconds)
@@ -299,13 +306,16 @@ def _collect_once(url, stats, *, connect, clock, warmup_seconds, seconds,
             now = float(clock())
             last_activity = now
             kept = now >= warmup_end
-            on_message(data, kept)
+            payload = data
+            if transform is not None:
+                kept, payload = transform(data, kept)
+            on_message(payload, kept)
             if not kept:
                 stats.discarded_messages += 1
                 continue
             stats.messages += 1
-            stats.bytes_written += len(data)
-            if is_frame(data):
+            stats.bytes_written += len(payload)
+            if is_frame(payload):
                 stats.frame_times.append(now)
 
 
@@ -398,6 +408,82 @@ def check_group_markers(args, resolution, connect, clock, checker, printer,
     return found
 
 
+# --- H.264 recording gate ---------------------------------------------------
+
+def _split_annex_b(data):
+    """[(nal_type, bytes_with_start_code)] for an Annex B message.
+
+    A websocket message may carry several NAL units. Bytes before the
+    first start code (should not happen) are returned as type None.
+    """
+    starts = []
+    index = 0
+    while True:
+        found = data.find(b"\x00\x00\x01", index)
+        if found < 0:
+            break
+        # 00 00 00 01: the extra zero belongs to this start code.
+        start = found - 1 if found > 0 and data[found - 1] == 0 else found
+        if not starts or start > starts[-1][0]:
+            starts.append((start, found + 3))
+        index = found + 3
+    if not starts:
+        return [(None, data)] if data else []
+    units = []
+    if starts[0][0] > 0:
+        units.append((None, data[:starts[0][0]]))
+    for position, (start, header) in enumerate(starts):
+        end = starts[position + 1][0] if position + 1 < len(starts) else len(data)
+        nal_type = data[header] & 0x1F if header < len(data) else None
+        units.append((nal_type, data[start:end]))
+    return units
+
+
+class _H264Recorder:
+    """collect() transform: start kept recording at the first IDR.
+
+    CommandHub sends SPS/PPS at connect, inside the warmup window that
+    collect() discards; recording from warmup end therefore started
+    mid-GOP with no SPS/PPS and could not be remuxed (Galaxy smoke
+    rerun 2026-12-28). Cache SPS/PPS whenever seen, discard everything
+    until the first IDR (NAL type 5) at/after warmup end, then write
+    cached SPS/PPS followed by that message with any in-band SPS/PPS
+    removed, so the file starts SPS, PPS, IDR exactly once. Later
+    messages pass through untouched (in-band repeats are legal).
+    """
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self._sps = None
+        self._pps = None
+        self._started = False
+
+    def __call__(self, data, kept_by_time):
+        units = _split_annex_b(data)
+        for nal_type, unit in units:
+            if nal_type == 7:
+                self._sps = unit
+            elif nal_type == 8:
+                self._pps = unit
+        if not kept_by_time or self._started:
+            return kept_by_time, data
+        if not any(nal_type == 5 for nal_type, _unit in units):
+            return False, data  # pre-IDR: discarded, counted by collect()
+        if self._sps is None or self._pps is None:
+            missing = "SPS" if self._sps is None else "PPS"
+            raise CaptureError(
+                f"H.264 stream reached its first IDR without {missing}; "
+                "refusing to write an unremuxable recording"
+            )
+        self._started = True
+        rest = b"".join(
+            unit for nal_type, unit in units if nal_type not in (7, 8)
+        )
+        return True, self._sps + self._pps + rest
+
+
 # --- quality cells ----------------------------------------------------------
 
 @dataclass
@@ -434,7 +520,7 @@ def _write_sidecar(context, cell, stats, file_format, extra):
         battery=battery_snapshot(),
         interrupted=stats.interrupted,
         connection_attempts=stats.connection_attempts,
-        extra=extra,
+        extra={"discarded_messages": stats.discarded_messages, **extra},
     )
     return sidecar
 
@@ -483,7 +569,9 @@ def capture_quality_cell(context, cell):
             context, cell, stats, "raw-y-u8", {"data_file": data_path.name}
         )
     else:
-        part = context.session_dir / f"{cell.sequence:03d}_capture.h264.part"
+        # Temp input must end in .h264: PyAV/ffmpeg format detection
+        # fails on a trailing .part suffix (smoke rerun 2026-12-28).
+        part = context.session_dir / f"{cell.sequence:03d}_capture.part.h264"
         handle = open(part, "wb")
 
         def on_message(data, kept):
@@ -496,6 +584,7 @@ def capture_quality_cell(context, cell):
                 warmup_seconds=args.warmup_seconds, seconds=seconds,
                 is_frame=phone_record._has_vcl_nal, on_message=on_message,
                 idle_timeout=args.idle_timeout, sleep=context.sleep,
+                transform=_H264Recorder(),
             )
         finally:
             handle.close()
