@@ -237,7 +237,7 @@ class SustainedTests(unittest.TestCase):
             sockets.append(FakeSocket(events, clock))
         connect = FakeConnect(sockets)
         with tempfile.TemporaryDirectory() as directory:
-            args = make_args(directory, seconds=2.0)
+            args = make_args(directory, seconds=2.0, marker_area="600x400")
             summary = corner_capture.run_session(
                 args, "sustained", connect=connect, clock=clock,
                 sleep=lambda s: None, printer=lambda *a: None,
@@ -259,6 +259,118 @@ class SustainedTests(unittest.TestCase):
                              stats["processed_frames"])
             self.assertIn("fps_split", stats)
             self.assertIn("thermal_start", stats)
+            self.assertEqual(stats["connection_attempts"], 1)
+            self.assertEqual(stats["step_frame_format"], "injected-step")
+            self.assertIsNone(stats["pipeline_status"])
+
+
+class ConnectionRetryTests(unittest.TestCase):
+    def collect_raw(self, connect, clock, sleeps):
+        kept = []
+        return corner_capture.collect(
+            "ws://127.0.0.1:8080/gray-ws/2?res=640x480&fps=30",
+            connect=connect, clock=clock, warmup_seconds=1.0,
+            seconds=1.0, is_frame=lambda data: True,
+            on_message=lambda data, is_kept: kept.append(data) if is_kept else None,
+            min_frames=50, max_seconds=20.0, sleep=sleeps.append,
+        ), kept
+
+    def test_retry_after_close_before_frames(self):
+        clock = FakeClock()
+        sleeps = []
+        connect = FakeConnect([
+            FakeSocket([(0.1, ConnectionError("closed"))], clock),
+            raw_events(clock, 55),
+        ])
+        stats, kept = self.collect_raw(connect, clock, sleeps)
+        self.assertEqual(stats.connection_attempts, 2)
+        self.assertEqual(sleeps, [2.0])
+        self.assertGreaterEqual(len(stats.frame_times), 50)
+        self.assertEqual(len(kept), len(stats.frame_times))
+
+    def test_partial_recording_failure_not_restarted(self):
+        clock = FakeClock()
+        sleeps = []
+        events = [(0.5, RAW_640), (0.5, RAW_640),
+                  (0.02, ConnectionError("closed mid-recording"))]
+        connect = FakeConnect([FakeSocket(events, clock)])
+        with self.assertRaises(corner_capture.CaptureError):
+            self.collect_raw(connect, clock, sleeps)
+        self.assertEqual(len(connect.urls), 1)
+        self.assertEqual(sleeps, [])
+
+
+class MarkerCheckTests(unittest.TestCase):
+    def run_with_checker(self, directory, checker, printed):
+        clock = FakeClock()
+        connect = FakeConnect([
+            raw_events(clock, 2),  # marker-check grab
+            raw_events(clock, 55), h264_events(clock),
+            h264_events(clock), raw_events(clock, 31),
+        ])
+        args = make_args(directory, no_marker_check=False)
+        return corner_capture.run_session(
+            args, "quality", connect=connect, clock=clock,
+            sleep=lambda s: None, printer=printed.append,
+            remux=fake_remux, probe=fake_probe, run_preflight=False,
+            marker_checker=checker,
+        )
+
+    def test_aruco_ids_at_least_three_passes(self):
+        printed = []
+        with tempfile.TemporaryDirectory() as directory:
+            summary = self.run_with_checker(
+                directory, lambda frame, cell: [0, 1, 3], printed)
+            self.assertEqual(summary["status"], "complete")
+            self.assertTrue(any("ArUco ids [0, 1, 3]" in line
+                                for line in printed))
+
+    def test_too_few_aruco_ids_aborts_group(self):
+        printed = []
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(corner_capture.CaptureError) as caught:
+                self.run_with_checker(
+                    directory, lambda frame, cell: [0, 1], printed)
+            self.assertIn("at least 3 of 0-4", str(caught.exception))
+
+
+class SustainedMarkerAreaTests(unittest.TestCase):
+    def test_sustained_requires_marker_area(self):
+        clock = FakeClock()
+        with tempfile.TemporaryDirectory() as directory:
+            args = make_args(directory, seconds=2.0, marker_area=None)
+            with self.assertRaises(corner_capture.CaptureError) as caught:
+                corner_capture.run_session(
+                    args, "sustained", connect=FakeConnect([]), clock=clock,
+                    sleep=lambda s: None, printer=lambda *a: None,
+                    step=lambda frame, cell: 1.5,
+                    decoder=lambda data: [data], run_preflight=False,
+                )
+            self.assertIn("--marker-area", str(caught.exception))
+            self.assertFalse((Path(directory) / "videos").exists())
+
+    def test_sustained_connect_retry_recorded(self):
+        clock = FakeClock()
+        sleeps = []
+        sockets = [FakeSocket([(0.1, ConnectionError("closed"))], clock)]
+        for frame in (RAW_640, NAL, NAL):
+            events = [(0.5, frame), (0.5, frame)] + [(0.1, frame)] * 30
+            sockets.append(FakeSocket(events, clock))
+        with tempfile.TemporaryDirectory() as directory:
+            args = make_args(directory, seconds=2.0,
+                             marker_area="600x400")
+            summary = corner_capture.run_session(
+                args, "sustained", connect=FakeConnect(sockets), clock=clock,
+                sleep=sleeps.append, printer=lambda *a: None,
+                step=lambda frame, cell: 1.5,
+                decoder=lambda data: [data], run_preflight=False,
+            )
+            self.assertEqual(summary["status"], "complete")
+            stats_files = sorted(
+                (Path(summary["session_dir"]) / "sustained").glob("*.json"))
+            first = json.loads(stats_files[0].read_text())
+            self.assertEqual(first["connection_attempts"], 2)
+            self.assertEqual(sleeps, [2.0])
 
 
 class PreflightTests(unittest.TestCase):

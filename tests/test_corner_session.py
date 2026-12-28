@@ -128,6 +128,9 @@ class SidecarTests(unittest.TestCase):
         self.assertEqual(sidecar["marker_area"],
                          {"width": 600.0, "height": 400.0})
         self.assertFalse(sidecar["grayscale"])
+        self.assertEqual(sidecar["connection_attempts"], 1)
+        self.assertEqual(
+            self.build(connection_attempts=3)["connection_attempts"], 3)
         self.assertEqual(corner_session.validate_sidecar(sidecar), [])
 
     def test_marker_area_optional(self):
@@ -137,6 +140,10 @@ class SidecarTests(unittest.TestCase):
         sidecar = self.build()
         del sidecar["transport"]
         self.assertTrue(corner_session.validate_sidecar(sidecar))
+        sidecar = self.build()
+        sidecar["connection_attempts"] = 0
+        self.assertTrue(any("connection_attempts" in e
+                            for e in corner_session.validate_sidecar(sidecar)))
         sidecar = self.build()
         sidecar["frames"] = 99
         self.assertTrue(any("frame_times" in e

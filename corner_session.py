@@ -298,7 +298,7 @@ REQUIRED_SIDECAR_FIELDS = (
     "grayscale", "role", "sequence", "requested_resolution",
     "recorded_resolution", "requested_fps", "fps", "delivery_fps",
     "frames", "seconds", "frame_times", "message_count", "byte_count",
-    "file_format", "recorded_at",
+    "file_format", "recorded_at", "connection_attempts",
 )
 
 
@@ -307,7 +307,7 @@ def build_sidecar(cell, *, session_id, device, camera_id, requested_fps,
                   file_format, recorded_resolution=None, camera=None,
                   supported_resolutions=None, marker_area=None, codec=None,
                   warmup_seconds=0.0, thermal=None, battery=None,
-                  interrupted=False, extra=None):
+                  interrupted=False, connection_attempts=1, extra=None):
     """Build one cell sidecar, extending the phone_record.py field set."""
     times = [float(t) for t in frame_times or []]
     relative = [round(t - times[0], 6) for t in times] if times else []
@@ -349,6 +349,7 @@ def build_sidecar(cell, *, session_id, device, camera_id, requested_fps,
         "warmup_discarded_seconds": float(warmup_seconds),
         "message_count": int(message_count),
         "byte_count": int(byte_count),
+        "connection_attempts": int(connection_attempts),
         "thermal": thermal,
         "battery": battery,
         "interrupted": bool(interrupted),
@@ -382,6 +383,10 @@ def validate_sidecar(sidecar):
         errors.append("frame_times must be a list")
     elif sidecar["frames"] != len(sidecar["frame_times"]):
         errors.append("frames does not match frame_times length")
+    attempts = sidecar["connection_attempts"]
+    if not isinstance(attempts, int) or isinstance(attempts, bool) \
+            or attempts < 1:
+        errors.append("connection_attempts must be a positive integer")
     for field in ("requested_resolution", "recorded_resolution"):
         try:
             parse_resolution(sidecar[field])
