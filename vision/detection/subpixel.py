@@ -405,13 +405,17 @@ def _fit_line(points, config):
     mad = _fast_median(np.abs(residuals - median))
     sigma = 1.4826 * mad
     cutoff = max(0.5, min(config.max_fit_error_px, median + 3.0 * sigma))
-    inliers = points[residuals <= cutoff]
+    inlier_mask = residuals <= cutoff
+    inliers = points[inlier_mask]
     if len(inliers) < config.min_inliers_per_edge:
         return None
 
-    centroid = inliers.sum(axis=0) / len(inliers)
-    centred = inliers - centroid
-    direction, residuals, _spread = _direction_and_residuals(centred)
+    if len(inliers) != len(points):
+        # Refit on survivors only when the outlier pass actually rejected
+        # something; with all points kept the refit is the identical line.
+        centroid = inliers.sum(axis=0) / len(inliers)
+        centred = inliers - centroid
+        direction, residuals, _spread = _direction_and_residuals(centred)
     rms_error = float(math.sqrt(float(residuals @ residuals) / residuals.size))
     if rms_error > config.max_fit_error_px:
         return None
