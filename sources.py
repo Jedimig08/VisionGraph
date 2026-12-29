@@ -1,7 +1,8 @@
 """Camera stream sources shared by PC and phone.
 
 ``H264WebSocketSource`` reads CommandHub's binary H.264 WebSocket stream and
-decodes it with PyAV to OpenCV BGR frames; ``MjpegSource`` remains available
+decodes it with PyAV to OpenCV BGR frames, or to grayscale Y-plane frames
+with ``grayscale=True`` so detection skips the colour conversion; ``MjpegSource`` remains available
 for the MJPEG multipart stream.  Both sources reconnect automatically when the
 stream drops instead of exiting the vision loop.
 """
@@ -59,8 +60,9 @@ def jpeg_frames(url, timeout=20.0):
                 yield jpeg
 
 
-def decode_jpeg(jpeg):
-    return cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+def decode_jpeg(jpeg, grayscale=False):
+    flag = cv2.IMREAD_GRAYSCALE if grayscale else cv2.IMREAD_COLOR
+    return cv2.imdecode(np.frombuffer(jpeg, np.uint8), flag)
 
 
 def load_h264_dependencies():
@@ -92,12 +94,14 @@ class H264WebSocketSource:
         retry_seconds=STREAM_RETRY_SECONDS,
         on_error=print,
         max_message_bytes=H264_MAX_MESSAGE_BYTES,
+        grayscale=False,
     ):
         self.url = url
         self.timeout = timeout
         self.retry_seconds = retry_seconds
         self.on_error = on_error
         self.max_message_bytes = int(max_message_bytes)
+        self.grayscale = bool(grayscale)
         self._socket = None
         self._decoder = None
         self._frames = deque()
@@ -158,7 +162,7 @@ class H264WebSocketSource:
                 packets = self._decoder.parse(bytes(message))
                 for packet in packets:
                     for frame in self._decoder.decode(packet):
-                        image = frame.to_ndarray(format="bgr24")
+                        image = frame.to_ndarray(format="gray" if self.grayscale else "bgr24")
                         self._frames.append(np.ascontiguousarray(image))
             except Exception as exc:
                 self.on_error(
@@ -211,11 +215,13 @@ class MjpegSource:
         timeout=20.0,
         retry_seconds=STREAM_RETRY_SECONDS,
         on_error=print,
+        grayscale=False,
     ):
         self.url = url
         self.timeout = timeout
         self.retry_seconds = retry_seconds
         self.on_error = on_error
+        self.grayscale = bool(grayscale)
         self._frames = None
         self._closed = False
 
@@ -225,7 +231,7 @@ class MjpegSource:
                 frames = jpeg_frames(self.url, timeout=self.timeout)
                 jpeg = next(frames)
                 self._frames = frames
-                frame = decode_jpeg(jpeg)
+                frame = decode_jpeg(jpeg, grayscale=self.grayscale)
                 if frame is None:
                     self.on_error(
                         "Skipped an undecodable camera frame; continuing..."
@@ -260,7 +266,7 @@ class MjpegSource:
                 self.on_error(f"Camera stream error; reconnecting... ({exc})")
                 self._frames = None
                 continue
-            frame = decode_jpeg(jpeg)
+            frame = decode_jpeg(jpeg, grayscale=self.grayscale)
             if frame is None:
                 self.on_error("Skipped an undecodable camera frame; continuing...")
                 continue

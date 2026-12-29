@@ -117,6 +117,12 @@ def build_parser():
     )
     parser.add_argument("--marker-size-ratio", type=float, default=1.8)
     parser.add_argument("--threaded-source", action="store_true")
+    parser.add_argument(
+        "--gray",
+        action="store_true",
+        help="decode grayscale Y-plane frames for detection, skipping the "
+        "colour conversion (viewer/debug frames become grayscale too)",
+    )
     argv_config.add_arguments(parser, marker_area=True, limit=True)
     return parser
 
@@ -353,7 +359,7 @@ def main(argv=None):
                 sources.require_h264_dependencies()
             except (RuntimeError, ValueError) as exc:
                 parser.error(str(exc))
-            source = sources.H264WebSocketSource(stream_url)
+            source = sources.H264WebSocketSource(stream_url, grayscale=args.gray)
             effective = args.bitrate or camera_select.scaled_bitrate(
                 width, height, requested_fps
             )
@@ -362,7 +368,7 @@ def main(argv=None):
             stream_url = camera_select.stream_url(
                 camera, width, height, requested_fps
             )
-            source = sources.MjpegSource(stream_url)
+            source = sources.MjpegSource(stream_url, grayscale=args.gray)
             source_label = "MJPEG"
         print(
             f"Selected camera {camera['id']} "

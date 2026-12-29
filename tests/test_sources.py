@@ -526,3 +526,26 @@ class DownscaleSourceTests(unittest.TestCase):
             self.assertAlmostEqual(source.time, 1.0 / source.fps, places=5)
             self.assertIsNone(source.read())
             source.close()
+
+
+class GrayscaleDecodeTests(unittest.TestCase):
+    def test_decode_jpeg_grayscale_returns_single_channel(self):
+        import cv2
+        import numpy as np
+
+        image = np.zeros((20, 30, 3), dtype=np.uint8)
+        image[:, :, 2] = 200
+        ok, jpeg = cv2.imencode(".jpg", image)
+        self.assertTrue(ok)
+        colour = sources.decode_jpeg(jpeg.tobytes())
+        gray = sources.decode_jpeg(jpeg.tobytes(), grayscale=True)
+        self.assertEqual(colour.shape, (20, 30, 3))
+        self.assertEqual(gray.shape, (20, 30))
+
+    def test_sources_accept_grayscale_flag(self):
+        self.assertTrue(sources.MjpegSource("http://camera/a", grayscale=True).grayscale)
+        self.assertFalse(sources.MjpegSource("http://camera/a").grayscale)
+        self.assertTrue(
+            sources.H264WebSocketSource("ws://hub/h264-ws/2", grayscale=True).grayscale
+        )
+        self.assertFalse(sources.H264WebSocketSource("ws://hub/h264-ws/2").grayscale)

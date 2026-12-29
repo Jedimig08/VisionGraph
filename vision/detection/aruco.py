@@ -132,7 +132,7 @@ class ArucoMarkerDetector:
     def _processing_variants(self, frame, scale=None):
         scale = detection_scale(frame.shape) if scale is None else float(scale)
         self._adapt_to(frame.shape, scale=scale)
-        gray = self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2GRAY)
+        gray = frame if len(np.asarray(frame).shape) == 2 else self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2GRAY)
         yield gray
         yield self.clahe.apply(gray)
         block = max(15, _odd(31 * scale))
