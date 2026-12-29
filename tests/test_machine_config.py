@@ -1,0 +1,45 @@
+import json
+
+import pytest
+
+import machine_config
+
+
+def test_missing_file_returns_none(tmp_path):
+    assert machine_config.load_marker_area(tmp_path / "machine.json") is None
+
+
+def test_save_and_load_round_trip(tmp_path):
+    path = tmp_path / "machine.json"
+    machine_config.save_marker_area(210, 297, path)
+    assert machine_config.load_marker_area(path) == (210.0, 297.0)
+
+
+def test_save_preserves_other_defaults(tmp_path):
+    path = tmp_path / "machine.json"
+    path.write_text(json.dumps({"camera_id": "2"}), encoding="utf-8")
+    machine_config.save_marker_area(210, 297, path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["camera_id"] == "2"
+    assert payload["marker_width_mm"] == 210.0
+
+
+def test_invalid_dimensions_rejected(tmp_path):
+    with pytest.raises(ValueError):
+        machine_config.save_marker_area(0, 297, tmp_path / "machine.json")
+    with pytest.raises(ValueError):
+        machine_config.save_marker_area(210, float("inf"), tmp_path / "machine.json")
+
+
+def test_corrupt_file_raises(tmp_path):
+    path = tmp_path / "machine.json"
+    path.write_text("not json", encoding="utf-8")
+    with pytest.raises(ValueError):
+        machine_config.load_marker_area(path)
+
+
+def test_partial_file_raises(tmp_path):
+    path = tmp_path / "machine.json"
+    path.write_text(json.dumps({"marker_width_mm": 210}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        machine_config.load_marker_area(path)

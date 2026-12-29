@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import camera_select
 import limit_area
+import machine_config
 import setup_config
 
 
@@ -229,6 +230,17 @@ def _resolve_marker_area(
             ) from exc
         config["marker_width"] = width
         config["marker_height"] = height
+        if getattr(args, "marker_area", None):
+            _remember_marker_area(width, height)
+        return
+    try:
+        saved = machine_config.load_marker_area()
+    except (OSError, ValueError) as exc:
+        raise ConfigError(
+            format_error(argv, "marker-area", f"invalid saved machine config: {exc}")
+        ) from exc
+    if saved is not None:
+        config["marker_width"], config["marker_height"] = saved
         return
     width = getattr(args, "marker_width", None)
     height = getattr(args, "marker_height", None)
@@ -244,6 +256,14 @@ def _resolve_marker_area(
         except (TypeError, ValueError) as exc:
             raise ConfigError(format_error(argv, flag, "missing or invalid")) from exc
         config[key] = value
+
+
+def _remember_marker_area(width, height):
+    """Persist a marker area given on the command line; failure is non-fatal."""
+    try:
+        machine_config.save_marker_area(width, height)
+    except OSError:
+        pass
 
 
 def _remember_limit(area, limit_path):

@@ -5,6 +5,7 @@ from unittest import mock
 
 import argv_config
 import limit_area
+import machine_config
 
 CAMERAS = [
     {
@@ -25,6 +26,15 @@ CAMERAS = [
 class ArgvConfigTests(unittest.TestCase):
     def setUp(self):
         self.argv = ["prog", "--camera-id", "2", "--res", "1920x1440", "--fps", "2"]
+        self._machine_dir = TemporaryDirectory()
+        self.addCleanup(self._machine_dir.cleanup)
+        patcher = mock.patch.object(
+            machine_config,
+            "CONFIG_PATH",
+            Path(self._machine_dir.name) / "machine.json",
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def args(self, **overrides):
         values = {
@@ -138,6 +148,20 @@ class ArgvConfigTests(unittest.TestCase):
                     limit_path=Path(directory) / "none.json",
                 )
         self.assertIn("--limit-scale", str(caught.exception))
+
+
+    def test_saved_marker_area_is_used_when_no_flags(self):
+        machine_config.save_marker_area(210, 297)
+        config = self.resolve(self.args(), require_marker_area=True)
+        self.assertEqual((config["marker_width"], config["marker_height"]), (210.0, 297.0))
+
+    def test_marker_area_flag_overrides_and_updates_saved(self):
+        machine_config.save_marker_area(210, 297)
+        config = self.resolve(
+            self.args(marker_area="600x400"), require_marker_area=True
+        )
+        self.assertEqual((config["marker_width"], config["marker_height"]), (600.0, 400.0))
+        self.assertEqual(machine_config.load_marker_area(), (600.0, 400.0))
 
 
 if __name__ == "__main__":

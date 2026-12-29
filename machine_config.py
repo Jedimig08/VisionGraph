@@ -1,0 +1,66 @@
+"""Machine defaults that stay the same between runs.
+
+The marker area is a physical property of the board: it does not change
+between runs, so passing ``--marker-area`` every time is busywork and a
+chance to type the wrong size.  It is saved once to
+``~/.config/visiongraph/machine.json`` and reused; an explicit
+``--marker-area`` flag always overrides the saved value and updates it.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+CONFIG_PATH = Path.home() / ".config" / "visiongraph" / "machine.json"
+
+
+def _validate(width, height):
+    width = float(width)
+    height = float(height)
+    if not (math.isfinite(width) and math.isfinite(height)) or width <= 0 or height <= 0:
+        raise ValueError("Marker-area dimensions must be finite and positive")
+    return width, height
+
+
+def load_marker_area(path=None):
+    """Return the saved (width_mm, height_mm), or None when no file exists."""
+    source = CONFIG_PATH if path is None else Path(path)
+    try:
+        text = source.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Saved machine config is not valid JSON: {source}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("Machine config must be a JSON object")
+    if "marker_width_mm" not in payload and "marker_height_mm" not in payload:
+        return None
+    try:
+        return _validate(payload["marker_width_mm"], payload["marker_height_mm"])
+    except KeyError as exc:
+        raise ValueError(f"Machine config is missing {exc.args[0]}") from exc
+
+
+def save_marker_area(width_mm, height_mm, path=None):
+    """Persist the marker area, preserving any other saved defaults."""
+    width, height = _validate(width_mm, height_mm)
+    destination = CONFIG_PATH if path is None else Path(path)
+    payload = {}
+    try:
+        existing = json.loads(destination.read_text(encoding="utf-8"))
+        if isinstance(existing, dict):
+            payload = existing
+    except (OSError, json.JSONDecodeError):
+        pass
+    payload["marker_width_mm"] = width
+    payload["marker_height_mm"] = height
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return destination
