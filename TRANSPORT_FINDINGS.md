@@ -1,5 +1,17 @@
 # Camera Transport Findings: Raw Y vs H.264 Colour vs H.264 Grayscale
 
+> **CORRECTION (2026-12-29 evening): the "H.264 grayscale" stream was
+> never grayscale.** CommandHub sets Camera2
+> `CONTROL_EFFECT_MODE_MONO`, but the Galaxy S20 FE camera HAL silently
+> ignores it and keeps sending colour. Verified 2026-12-29: colour
+> stream channel spread mean 47.0, `grayscale=true` stream mean 48.0
+> (true gray = 0). Every colour-vs-gray comparison below compared
+> colour with colour; all grayscale conclusions are void, including
+> "grayscale saves nothing" and the colourful-scene bandwidth test.
+> H.264-vs-raw results, bitrate/quality saturation, fps and step
+> numbers remain valid as colour measurements. Whether a real
+> grayscale H.264 stream would save bandwidth is unmeasured.
+
 Date: 2026-12-28/29
 Device: Galaxy S20 FE 5G (SM-G781B), camera 2 (UltraWide), CommandHub
 serving, VisionGraph in Termux receiving. Marker area 210x297 mm.
@@ -14,9 +26,9 @@ Plan and session log: `~/workspace/corner-deviation-plan.md`.
 Raw Y transport is not viable as the live transport. It stays in
 CommandHub as a measuring/debugging instrument (Miguel, 2026-12-29). H.264 is the
 transport at every resolution, on strong and weak phones alike.
-Colour vs grayscale H.264 makes no measurable speed difference; whether
-grayscale saves bandwidth at equal precision is the open question part
-two (corner-deviation analysis) will answer. Tracking detection is fast
+Colour vs grayscale H.264 was never actually measured (see correction
+above); whether real grayscale saves bandwidth at equal precision is
+open. Tracking detection is fast
 (~5 ms); bootstrap detection is the bottleneck above 960x720 and needs
 a downscaled-search redesign.
 
@@ -93,7 +105,8 @@ showed no throttling decay in any cell):
 Raw caps ~21 fps at every normal resolution and collapses at
 4000x3000. H.264 holds ~28.5 fps to 1920x1440. Quality-session fps
 agreed (raw 19.8-22.3, 12.0 at 4000x3000; H.264 26.3-29.3 everywhere).
-Colour vs gray: no meaningful difference anywhere.
+Colour vs gray: no meaningful difference anywhere — because both
+were colour (see correction).
 
 Step times, separated into B step (bootstrap, full-frame search before
 calibration) and T step (tracking, ROI detection after calibration) —
@@ -198,11 +211,9 @@ inside an edge mask (strong reference gradients dilated ~3 px).
 | 4000x3000 | 39.1 dB | 38.2 | 37.7 | 41.8 | 41.7 | 13.1 / 13.5 |
 
 Findings:
-- Grayscale saves nothing: colour and gray identical at every
-  resolution/bitrate in quality, delivered fps, and T step (decode
-  included). Scene is already near-grayscale; chroma cost ~zero, so
-  no lower-bitrate saving exists to take. At fixed bitrate the CBR
-  encoder spends its whole budget either way.
+- ~~Grayscale saves nothing~~ VOID: the gray cells were colour
+  (mono effect ignored by the HAL). No grayscale conclusion can be
+  drawn from this data.
 - H.264 beats the noise floor: encoder temporal smoothing removes
   sensor noise, so compressed frames sit closer to the averaged raw
   reference than single raw frames do. Compression damage at >=2 Mbps
@@ -216,8 +227,9 @@ Findings:
 - Anomaly: 960x720 16/32 Mbps cells PSNR 31-36 dB; phase correlation
   shows ~1 px camera shift during those cells. Invalid for comparison,
   not codec damage.
-- Verdict: colour H.264 scaled bitrate is the transport. Grayscale
-  mode stays in CommandHub unused. Raw stays for measuring/debugging.
+- Verdict: colour H.264 scaled bitrate is the transport (grayscale
+  unmeasured; mono mode does nothing on this phone). Raw stays for
+  measuring/debugging.
   Lower bitrate for weaker phones is plausible (quality saturates
   early) but untested under motion; TCL test needs no-step/faked-step
   modes (no PyAV on arm32).
