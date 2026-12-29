@@ -635,6 +635,19 @@ class BackgroundLoad:
         except Exception as exc:  # recorded, condition invalidated
             self.error = str(exc)
 
+    def wait_ready(self, min_frames=30, timeout=20.0):
+        """Block until the load is genuinely streaming (or timeout)."""
+        if self.kind == "none":
+            return True
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.frames >= min_frames:
+                return True
+            if self.error:
+                return False
+            time.sleep(0.05)
+        return self.frames >= min_frames
+
     def stop(self):
         self._stop.set()
         if self._source is not None:
@@ -1549,6 +1562,7 @@ def main(argv=None):
             resolution=args.background_load_res,
             bitrate=args.background_load_bitrate,
         ).start()
+        load.wait_ready()
         try:
           with tempfile.TemporaryDirectory(prefix="visiongraph_benchmark_") as tmp:
             condition_rows = run_matrix(
