@@ -656,13 +656,26 @@ def _default_decoder(cell):
     codec = av.CodecContext.create("h264", "r")
 
     def decode_h264(data):
+        # Same route as the live viewer (sources.py): parse the
+        # websocket message into packets first, skip undecodable
+        # chunks. Feeding messages straight to decode() as packets
+        # fails with InvalidDataError on the real stream.
         frames = []
-        for frame in codec.decode(av.Packet(data)):
-            plane = frame.planes[0]
-            rows = np.frombuffer(bytes(plane), dtype=np.uint8).reshape(
-                frame.height, plane.line_size
-            )
-            frames.append(rows[:, : frame.width].copy())
+        try:
+            packets = codec.parse(bytes(data))
+        except Exception:
+            return frames
+        for packet in packets:
+            try:
+                decoded = codec.decode(packet)
+            except Exception:
+                continue
+            for frame in decoded:
+                plane = frame.planes[0]
+                rows = np.frombuffer(bytes(plane), dtype=np.uint8).reshape(
+                    frame.height, plane.line_size
+                )
+                frames.append(rows[:, : frame.width].copy())
         return frames
 
     return decode_h264
