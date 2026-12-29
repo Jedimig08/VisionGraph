@@ -32,7 +32,7 @@ def make_config():
 
 
 class FakeSource:
-    def __init__(self, url, grayscale=False):
+    def __init__(self, url, grayscale=True):
         self.url = url
         self.grayscale = grayscale
         self.frames = [np.zeros((48, 64, 3), dtype=np.uint8)]
@@ -191,7 +191,7 @@ class LiveSourceSelectionTests(unittest.TestCase):
         stream_url.assert_called_once_with(
             mock.ANY, 640, 480, 2.0
         )
-        mjpeg_source.assert_called_once_with("http://hub/stream/2", grayscale=False)
+        mjpeg_source.assert_called_once_with("http://hub/stream/2", grayscale=True)
         h264_url.assert_not_called()
         require.assert_not_called()
         h264_source.assert_not_called()

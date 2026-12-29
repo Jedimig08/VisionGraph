@@ -120,8 +120,15 @@ def build_parser():
     parser.add_argument(
         "--gray",
         action="store_true",
+        default=True,
         help="decode grayscale Y-plane frames for detection, skipping the "
-        "colour conversion (viewer/debug frames become grayscale too)",
+        "colour conversion (default; viewer/debug frames are grayscale too)",
+    )
+    parser.add_argument(
+        "--color",
+        dest="gray",
+        action="store_false",
+        help="decode colour frames instead of grayscale Y-plane frames",
     )
     argv_config.add_arguments(parser, marker_area=True, limit=True)
     return parser
