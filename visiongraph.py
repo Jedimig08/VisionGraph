@@ -363,10 +363,9 @@ def main(argv=None):
                 stream_url = camera_select.h264_url(
                     camera, width, height, requested_fps, args.bitrate
                 )
-                sources.require_h264_dependencies()
             except (RuntimeError, ValueError) as exc:
                 parser.error(str(exc))
-            source = sources.H264WebSocketSource(stream_url, grayscale=args.gray)
+            source = sources.h264_source(stream_url, grayscale=args.gray)
             effective = args.bitrate or camera_select.scaled_bitrate(
                 width, height, requested_fps
             )

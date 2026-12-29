@@ -207,6 +207,91 @@ class H264WebSocketSource:
 
 
 
+
+class FfmpegH264Source:
+    """H.264 websocket source decoded by the ffmpeg CLI.
+
+    For devices without PyAV (TCL arm32).  A pump thread forwards
+    websocket messages to ffmpeg stdin; frames come back as raw
+    gray (Y plane) or bgr24 over a pipe.  Heavier than PyAV (pipe
+    copies, process management) but the same libavcodec decoder.
+    Resolution is parsed from the stream URL ``res=WxH``.
+    """
+
+    def __init__(self, url, timeout=20.0, on_error=print, grayscale=False):
+        import subprocess
+        import threading
+        import urllib.parse
+        self.url = url
+        self.timeout = timeout
+        self.on_error = on_error
+        self.grayscale = bool(grayscale)
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        res = query.get("res", ["1280x720"])[0]
+        width, height = res.lower().split("x")
+        self.width, self.height = int(width), int(height)
+        self.channels = 1 if grayscale else 3
+        fmt = "gray" if grayscale else "bgr24"
+        self._closed = False
+        self._proc = subprocess.Popen(
+            ["ffmpeg", "-v", "error", "-f", "h264", "-i", "-",
+             "-f", "rawvideo", "-pix_fmt", fmt, "-"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def _pump(self):
+        try:
+            from websockets.sync.client import connect
+            with connect(self.url, max_size=H264_MAX_MESSAGE_BYTES,
+                         open_timeout=self.timeout) as socket:
+                while not self._closed:
+                    message = socket.recv(timeout=self.timeout)
+                    if isinstance(message, (bytes, bytearray)):
+                        self._proc.stdin.write(bytes(message))
+                        self._proc.stdin.flush()
+        except Exception as exc:
+            if not self._closed:
+                self.on_error(f"ffmpeg H.264 stream error: {exc}")
+            self.close()
+
+    def read(self):
+        size = self.width * self.height * self.channels
+        while not self._closed:
+            data = self._proc.stdout.read(size)
+            if not data or len(data) < size:
+                return None
+            frame = np.frombuffer(data, np.uint8)
+            if self.channels == 1:
+                return frame.reshape(self.height, self.width).copy()
+            return frame.reshape(self.height, self.width, 3).copy()
+        return None
+
+    def __iter__(self):
+        while not self._closed:
+            frame = self.read()
+            if frame is None:
+                return
+            yield frame
+
+    def close(self):
+        self._closed = True
+        try:
+            self._proc.kill()
+        except Exception:
+            pass
+
+
+def h264_source(url, grayscale=False, **kwargs):
+    """Best H.264 source for this device: PyAV, else ffmpeg CLI."""
+    try:
+        require_h264_dependencies()
+    except RuntimeError:
+        return FfmpegH264Source(url, grayscale=grayscale, **kwargs)
+    return H264WebSocketSource(url, grayscale=grayscale, **kwargs)
+
+
 class RawGrayWebSocketSource:
     """Raw Y-plane websocket source (measuring/debugging transport)."""
 

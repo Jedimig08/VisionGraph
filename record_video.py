@@ -273,11 +273,10 @@ def record(args):
             stream_url = camera_select.h264_url(
                 camera, requested[0], requested[1], fps, args.bitrate
             )
-            sources.require_h264_dependencies()
         except (RuntimeError, ValueError) as exc:
             raise RecordingError(str(exc)) from exc
         source_label = f"H.264 at {args.bitrate} bps"
-        source = sources.H264WebSocketSource(stream_url)
+        source = sources.h264_source(stream_url)
     else:
         stream_url = camera_select.stream_url(
             camera, requested[0], requested[1], fps

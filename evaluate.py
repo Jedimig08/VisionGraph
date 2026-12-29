@@ -560,59 +560,6 @@ class RunState:
 
 
 
-class _FfmpegLoadSource:
-    """Decode a websocket H.264 load via ffmpeg when PyAV is absent.
-
-    TCL (arm32) has no PyAV.  ffmpeg reads the same stream and pipes
-    raw frames: gray for gray load, bgr24 for colour load, so decode
-    cost contention is real even without PyAV.
-    """
-
-    def __init__(self, url, grayscale, resolution):
-        import subprocess
-        width, height = (int(v) for v in resolution.lower().split("x"))
-        self.width, self.height = width, height
-        self.channels = 1 if grayscale else 3
-        fmt = "gray" if grayscale else "bgr24"
-        self._proc = subprocess.Popen(
-            ["ffmpeg", "-v", "error", "-f", "h264", "-i", "-",
-             "-f", "rawvideo", "-pix_fmt", fmt, "-"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-        import threading
-        threading.Thread(target=self._pump, args=(url,), daemon=True).start()
-
-    def _pump(self, url):
-        try:
-            from websockets.sync.client import connect
-            with connect(url, max_size=16 * 1024 * 1024) as socket:
-                while True:
-                    message = socket.recv()
-                    if isinstance(message, (bytes, bytearray)):
-                        self._proc.stdin.write(bytes(message))
-                        self._proc.stdin.flush()
-        except Exception:
-            pass
-
-    def read(self):
-        import numpy as np
-        size = self.width * self.height * self.channels
-        data = self._proc.stdout.read(size)
-        if not data or len(data) < size:
-            return None
-        frame = np.frombuffer(data, np.uint8)
-        if self.channels == 1:
-            return frame.reshape(self.height, self.width).copy()
-        return frame.reshape(self.height, self.width, 3).copy()
-
-    def close(self):
-        try:
-            self._proc.kill()
-        except Exception:
-            pass
-
-
 class BackgroundLoad:
     """Real CommandHub transport load running beside clip replay.
 
@@ -662,14 +609,7 @@ class BackgroundLoad:
             return sources.MjpegSource(self.url(), grayscale=True)
         # colour load decodes full colour; gray load decodes Y only,
         # matching how VisionGraph would consume each transport.
-        try:
-            sources.require_h264_dependencies()
-        except RuntimeError:
-            return _FfmpegLoadSource(
-                self.url(), grayscale=(self.kind == "gray"),
-                resolution=self.resolution,
-            )
-        return sources.H264WebSocketSource(
+        return sources.h264_source(
             self.url(), grayscale=(self.kind == "gray")
         )
 
@@ -1570,11 +1510,6 @@ def main(argv=None):
             parser.error("--marker-area is required with --live")
         if args.hub_url:
             discovery.use_static_url(args.hub_url)
-        if args.source == "h264":
-            try:
-                sources.require_h264_dependencies()
-            except RuntimeError as exc:
-                parser.error(str(exc))
         try:
             camera, resolutions = select_target_camera(args, parser)
         except BenchmarkError as exc:

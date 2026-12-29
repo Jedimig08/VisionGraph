@@ -549,3 +549,23 @@ class GrayscaleDecodeTests(unittest.TestCase):
             sources.H264WebSocketSource("ws://hub/h264-ws/2", grayscale=True).grayscale
         )
         self.assertFalse(sources.H264WebSocketSource("ws://hub/h264-ws/2").grayscale)
+
+
+class H264SourceSelectionTests(unittest.TestCase):
+    def test_pyav_preferred_when_available(self):
+        with mock.patch.object(sources, "require_h264_dependencies"):
+            with mock.patch.object(sources, "H264WebSocketSource") as cls:
+                sources.h264_source("ws://hub/h264-ws/2?res=1280x720")
+                cls.assert_called_once()
+
+    def test_ffmpeg_fallback_without_pyav(self):
+        with mock.patch.object(
+            sources, "require_h264_dependencies",
+            side_effect=RuntimeError("no av"),
+        ):
+            with mock.patch.object(sources, "FfmpegH264Source") as cls:
+                sources.h264_source(
+                    "ws://hub/h264-ws/0?res=1280x720", grayscale=True
+                )
+                cls.assert_called_once()
+                self.assertTrue(cls.call_args.kwargs["grayscale"])

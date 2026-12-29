@@ -219,39 +219,6 @@ class LiveSourceSelectionTests(unittest.TestCase):
                 )
         self.assertIn("H.264 FPS must be a positive integer", stderr.getvalue())
 
-    def test_missing_h264_dependencies_is_an_actionable_error(self):
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "state.json"
-            with (
-                mock.patch.object(
-                    visiongraph.argv_config, "resolve", return_value=make_config()
-                ),
-                mock.patch.object(
-                    visiongraph.camera_select,
-                    "h264_url",
-                    return_value="ws://hub/h264-ws/2",
-                ),
-                mock.patch.object(
-                    visiongraph.sources,
-                    "require_h264_dependencies",
-                    side_effect=RuntimeError(
-                        "H.264 live streaming requires the 'av' and 'websockets' "
-                        "packages; pass --source mjpeg"
-                    ),
-                ),
-                contextlib.redirect_stderr(io.StringIO()) as stderr,
-                self.assertRaises(SystemExit),
-            ):
-                visiongraph.main(
-                    [
-                        "--marker-area",
-                        "600x400",
-                        "--output",
-                        str(output),
-                    ]
-                )
-        self.assertIn("--source mjpeg", stderr.getvalue())
-
 
 class SinkArgumentTests(unittest.TestCase):
     def test_requested_sink_reads_equals_and_space_forms(self):
