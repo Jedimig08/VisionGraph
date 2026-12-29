@@ -108,9 +108,21 @@ def resolve(
 
     camera_id = str(getattr(args, "camera_id", "") or "").strip()
     if not camera_id:
+        try:
+            camera_id = machine_config.load_camera_id() or ""
+        except (OSError, ValueError) as exc:
+            raise ConfigError(
+                format_error(argv, "camera-id", f"invalid saved machine config: {exc}")
+            ) from exc
+    if not camera_id:
         raise ConfigError(
             format_error(argv, "camera-id", "missing", camera_options(cameras))
         )
+    if str(getattr(args, "camera_id", "") or "").strip():
+        try:
+            machine_config.save_camera_id(camera_id)
+        except OSError:
+            pass
     try:
         camera = setup_config.select_camera(cameras, camera_id)
     except (RuntimeError, ValueError, TypeError) as exc:

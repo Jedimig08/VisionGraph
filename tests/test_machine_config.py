@@ -43,3 +43,17 @@ def test_partial_file_raises(tmp_path):
     path.write_text(json.dumps({"marker_width_mm": 210}), encoding="utf-8")
     with pytest.raises(ValueError):
         machine_config.load_marker_area(path)
+
+
+def test_camera_id_round_trip_and_preserves_marker(tmp_path):
+    path = tmp_path / "machine.json"
+    assert machine_config.load_camera_id(path) is None
+    machine_config.save_marker_area(210, 297, path)
+    machine_config.save_camera_id("2", path)
+    assert machine_config.load_camera_id(path) == "2"
+    assert machine_config.load_marker_area(path) == (210.0, 297.0)
+
+
+def test_camera_id_empty_rejected(tmp_path):
+    with pytest.raises(ValueError):
+        machine_config.save_camera_id("  ", tmp_path / "machine.json")

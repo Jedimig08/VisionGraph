@@ -524,7 +524,7 @@ class CliTests(unittest.TestCase):
         parser = corner_capture.build_parser()
         args = parser.parse_args(["quality"])
         self.assertEqual(args.hub_url, "http://127.0.0.1:8080")
-        self.assertEqual(args.camera_id, "2")
+        self.assertIsNone(args.camera_id)
         self.assertEqual(args.device_name, "galaxy")
         self.assertEqual(args.fps, 30)
         self.assertIsNone(args.seconds)

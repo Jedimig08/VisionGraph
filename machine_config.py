@@ -64,3 +64,43 @@ def save_marker_area(width_mm, height_mm, path=None):
         encoding="utf-8",
     )
     return destination
+
+
+def load_camera_id(path=None):
+    """Return the saved camera id as a string, or None when unset."""
+    source = CONFIG_PATH if path is None else Path(path)
+    try:
+        payload = json.loads(source.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Saved machine config is not valid JSON: {source}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("Machine config must be a JSON object")
+    camera_id = payload.get("camera_id")
+    if camera_id is None:
+        return None
+    camera_id = str(camera_id).strip()
+    return camera_id or None
+
+
+def save_camera_id(camera_id, path=None):
+    """Persist the camera id, preserving any other saved defaults."""
+    camera_id = str(camera_id).strip()
+    if not camera_id:
+        raise ValueError("Camera id must not be empty")
+    destination = CONFIG_PATH if path is None else Path(path)
+    payload = {}
+    try:
+        existing = json.loads(destination.read_text(encoding="utf-8"))
+        if isinstance(existing, dict):
+            payload = existing
+    except (OSError, json.JSONDecodeError):
+        pass
+    payload["camera_id"] = camera_id
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return destination

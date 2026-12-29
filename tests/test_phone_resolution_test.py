@@ -133,6 +133,8 @@ class RunProbeTests(unittest.TestCase):
         output = Path(temporary.name) / "report.json"
         args = throughput.build_parser().parse_args(
             [
+                "--camera-id",
+                "2",
                 "--res",
                 "640x480",
                 "--res",

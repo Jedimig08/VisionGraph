@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import corner_session
+import machine_config
 import phone_record
 import state_store
 from corner_session import Cell
@@ -1059,8 +1060,8 @@ def _summary(session, session_dir, status, completed, failed, skipped):
 def _add_common(parser):
     parser.add_argument("--hub-url", default=DEFAULT_HUB_URL,
                         help="CommandHub base URL (default %(default)s)")
-    parser.add_argument("--camera-id", default="2",
-                        help="CommandHub camera id (default %(default)s)")
+    parser.add_argument("--camera-id", default=None,
+                        help="CommandHub camera id (default: saved machine config)")
     parser.add_argument("--device-name", default="galaxy",
                         help="device name for filenames (default %(default)s)")
     parser.add_argument("--video-dir", default="videos",
@@ -1109,6 +1110,10 @@ def build_parser():
 def main(argv=None, **deps):
     parser = build_parser()
     args = parser.parse_args(argv)
+    if not args.camera_id:
+        args.camera_id = machine_config.load_camera_id()
+    if not args.camera_id:
+        parser.error("--camera-id is required (no saved camera in machine config)")
     if args.fps <= 0:
         parser.error("--fps must be positive")
     try:

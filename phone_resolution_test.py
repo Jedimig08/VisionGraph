@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 import json
+
+import machine_config
 import math
 import subprocess
 import sys
@@ -312,7 +314,7 @@ def build_parser():
     parser = argparse.ArgumentParser(
         description="Test phone H.264 throughput at every advertised resolution"
     )
-    parser.add_argument("--camera-id", default="2", help="CommandHub camera id")
+    parser.add_argument("--camera-id", default=None, help="CommandHub camera id (default: saved machine config)")
     parser.add_argument(
         "--res",
         action="append",
@@ -356,6 +358,11 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    if not args.camera_id:
+        args.camera_id = machine_config.load_camera_id()
+    if not args.camera_id:
+        print("--camera-id is required (no saved camera in machine config)", file=sys.stderr)
+        return 2
     if args.fps <= 0 or args.seconds <= 0 or args.bitrate <= 0 or args.timeout <= 0:
         print("fps, seconds, bitrate, and timeout must be positive", file=sys.stderr)
         return 2
