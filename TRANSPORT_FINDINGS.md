@@ -180,3 +180,44 @@ colour and gray versus the current 0.09 formula).
   capture).
 - CommandHub changes pushed 2026-12-29 (`6c6f610`); zetoserver clone
   still shows them as local modifications against `a0e8a86`.
+
+## Part two results (2026-12-29): PSNR / edge error, no detection
+
+Method (Miguel's call: standard metrics, not corner detection):
+`corner_analyze.py` on zetoserver. Per resolution, reference = mean of
+all raw reference frames; noise floor = raw drift frames vs that mean;
+each H.264 cell sampled 25 frames, PSNR on Y + mean absolute Y error
+inside an edge mask (strong reference gradients dilated ~3 px).
+
+| Resolution | Noise floor PSNR | Colour 2 Mbps | Gray 2 Mbps | Colour 8 Mbps | Gray 8 Mbps | Edge MAE @2 Mbps (colour/gray) |
+|---|---:|---:|---:|---:|---:|---:|
+| 640x480 | 42.7 dB | 48.3 | 48.2 | 47.7 | 47.7 | 1.30 / 1.35 |
+| 960x720 | 40.1 dB | 47.0 | 47.0 | 46.7 | 44.3 | 2.06 / 2.03 |
+| 1440x1080 | 38.2 dB | 41.0 | 42.6 | 43.6 | 44.3 | 5.49 / 4.59 |
+| 1920x1440 | 36.7 dB | 45.3 | 45.1 | 46.1 | 46.1 | 3.69 / 3.83 |
+| 4000x3000 | 39.1 dB | 38.2 | 37.7 | 41.8 | 41.7 | 13.1 / 13.5 |
+
+Findings:
+- Grayscale saves nothing: colour and gray identical at every
+  resolution/bitrate in quality, delivered fps, and T step (decode
+  included). Scene is already near-grayscale; chroma cost ~zero, so
+  no lower-bitrate saving exists to take. At fixed bitrate the CBR
+  encoder spends its whole budget either way.
+- H.264 beats the noise floor: encoder temporal smoothing removes
+  sensor noise, so compressed frames sit closer to the averaged raw
+  reference than single raw frames do. Compression damage at >=2 Mbps
+  is below sensor noise except 4000x3000 edge error (needs ~4-8 Mbps).
+  At 640x480 PSNR falls as bitrate rises (48.3 dB @2 Mbps, 46.7 @32)
+  because higher bitrate preserves noise.
+- Quality saturates by ~8 Mbps at normal resolutions; delivered fps
+  ~28 at every bitrate. Scaled bitrate (0.09 bits/px/frame, 8 Mbps
+  floor) is 3-4x headroom over still-scene need; keep as margin for
+  motion/bad light. Even 2 Mbps at 1920x1440 is 0.024 bits/px/frame.
+- Anomaly: 960x720 16/32 Mbps cells PSNR 31-36 dB; phase correlation
+  shows ~1 px camera shift during those cells. Invalid for comparison,
+  not codec damage.
+- Verdict: colour H.264 scaled bitrate is the transport. Grayscale
+  mode stays in CommandHub unused. Raw stays for measuring/debugging.
+  Lower bitrate for weaker phones is plausible (quality saturates
+  early) but untested under motion; TCL test needs no-step/faked-step
+  modes (no PyAV on arm32).
