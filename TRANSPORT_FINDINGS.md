@@ -11,7 +11,8 @@ Plan and session log: `~/workspace/corner-deviation-plan.md`.
 
 ## Conclusion
 
-Raw Y transport is not viable and should be removed. H.264 is the
+Raw Y transport is not viable as the live transport. It stays in
+CommandHub as a measuring/debugging instrument (Miguel, 2026-12-29). H.264 is the
 transport at every resolution, on strong and weak phones alike.
 Colour vs grayscale H.264 makes no measurable speed difference; whether
 grayscale saves bandwidth at equal precision is the open question part
@@ -152,11 +153,9 @@ colour and gray versus the current 0.09 formula).
 
 ### 5. Decisions
 
-- Remove raw Y transport: `/gray-ws` endpoint in CommandHub and raw
-  mode in capture/live paths. Keep raw captures already on disk as the
-  deviation-analysis reference. (Removal not yet executed; CommandHub
-  changes are uncommitted, so removal there is partly "don't commit
-  the endpoint".)
+- Keep raw Y in CommandHub for measuring/debugging; never use it as
+  the live transport. CommandHub changes (raw endpoint, grayscale
+  H.264, OOM fixes) pushed 2026-12-29 as commit `6c6f610`.
 - Ship H.264 with scaled bitrate (0.09 bits/pixel/frame, floor 8 Mbps,
   cap 50 Mbps) until part two replaces 0.09 with a measured value,
   possibly different for colour and gray.
@@ -179,5 +178,5 @@ colour and gray versus the current 0.09 formula).
   bootstrap).
 - Image-change guard design (brightness/marker-count alert during
   capture).
-- CommandHub uncommitted changes: keep grayscale endpoint + OOM fixes,
-  drop raw endpoint, then commit/push on Miguel's approval.
+- CommandHub changes pushed 2026-12-29 (`6c6f610`); zetoserver clone
+  still shows them as local modifications against `a0e8a86`.
