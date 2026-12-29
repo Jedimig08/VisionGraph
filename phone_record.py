@@ -124,7 +124,7 @@ def _http_url(hub_url, route):
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
-def _h264_url(hub_url, camera_id, width, height, fps, bitrate):
+def _h264_url(hub_url, camera_id, width, height, fps, bitrate, grayscale=False):
     parts = _normalize_hub_url(hub_url)
     scheme = {
         "http": "ws",
@@ -137,13 +137,14 @@ def _h264_url(hub_url, camera_id, width, height, fps, bitrate):
     path = parts.path.rstrip("/") + "/h264-ws/" + urllib.parse.quote(
         str(camera_id), safe=""
     )
-    query = urllib.parse.urlencode(
-        {
-            "res": format_resolution((width, height)),
-            "fps": int(fps),
-            "bitrate": int(bitrate),
-        }
-    )
+    params = {
+        "res": format_resolution((width, height)),
+        "fps": int(fps),
+        "bitrate": int(bitrate),
+    }
+    if grayscale:
+        params["grayscale"] = "true"
+    query = urllib.parse.urlencode(params)
     return urllib.parse.urlunsplit((scheme, parts.netloc, path, query, ""))
 
 
@@ -593,8 +594,10 @@ def record(args):
     camera = _select_camera(cameras, args.camera_id)
     supported = normalize_resolutions(camera.get("supportedResolutions", []))
     requested = _requested_resolution(args.res, supported)
+    grayscale = bool(getattr(args, "gray", True))
     stream_url = _h264_url(
-        hub_url, camera["id"], requested[0], requested[1], fps, bitrate
+        hub_url, camera["id"], requested[0], requested[1], fps, bitrate,
+        grayscale=grayscale,
     )
     requested_text = format_resolution(requested)
     marker_text = f"{float(marker_width):g}x{float(marker_height):g}"
@@ -682,6 +685,7 @@ def record(args):
             format_resolution(resolution) for resolution in supported
         ],
         "source": "h264",
+        "grayscale": grayscale,
         "bitrate": int(bitrate),
         "codec": probe["codec"],
         "interrupted": bool(stats.interrupted),
@@ -743,6 +747,18 @@ def build_parser():
         required=True,
         type=_marker_area_type,
         help="marker area as WxH in millimetres, e.g. 600x400",
+    )
+    parser.add_argument(
+        "--gray",
+        action="store_true",
+        default=True,
+        help="record the grayscale stream, matching live default (default)",
+    )
+    parser.add_argument(
+        "--color",
+        dest="gray",
+        action="store_false",
+        help="record the colour stream instead of grayscale",
     )
     parser.add_argument(
         "--hub-url",

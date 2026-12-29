@@ -384,7 +384,7 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(
                 seen["url"],
                 "ws://127.0.0.1:8080/h264-ws/2"
-                "?res=4000x3000&fps=15&bitrate=8000000",
+                "?res=4000x3000&fps=15&bitrate=8000000&grayscale=true",
             )
             self.assertEqual(seen["seconds"], 3.0)
             self.assertEqual(seen["remux_fps"], 1.0)
