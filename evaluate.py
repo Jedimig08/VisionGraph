@@ -238,6 +238,18 @@ def build_parser():
     )
     parser.add_argument("--hub-url", help="CommandHub base URL (skips mDNS)")
     parser.add_argument(
+        "--gray",
+        action="store_true",
+        default=True,
+        help="grayscale Y-plane frames, matching live default (default)",
+    )
+    parser.add_argument(
+        "--color",
+        dest="gray",
+        action="store_false",
+        help="colour frames instead of grayscale",
+    )
+    parser.add_argument(
         "--output",
         default=None,
         help="also write results to this CSV path (default: no CSV)",
@@ -310,6 +322,7 @@ def build_video_run_matrix(
     modes=None,
     resolutions=None,
     all_resolutions=False,
+    grayscale=True,
 ):
     """Build the video matrix: clips x resolutions x detection modes.
 
@@ -332,6 +345,7 @@ def build_video_run_matrix(
             camera_id=None,
             modes=eval_cases.resolve_modes(modes),
             rotate_modes=True,
+            grayscale=grayscale,
         )
     except CaseDiscoveryError as exc:
         raise BenchmarkError(str(exc)) from exc
@@ -358,7 +372,7 @@ def build_video_run_matrix(
                 case.replay
                 or (
                     video_fixtures.ensure_downscaled_variant(
-                        case.video, case.target_size, fit=case.fit
+                        case.video, case.target_size, fit=case.fit, grayscale=grayscale
                     )
                     if all_resolutions
                     else case.video
@@ -384,6 +398,7 @@ def build_argv(
     hub_url=None,
     source="h264",
     bitrate=camera_select.DEFAULT_H264_BITRATE,
+    grayscale=True,
 ):
     width, height = run.marker_area if run.marker_area is not None else marker_area
     if run.video:
@@ -403,6 +418,7 @@ def build_argv(
             "--fit",
             run.fit,
         ]
+        argv.append("--gray" if grayscale else "--color")
         argv.extend(run.flags)
         return argv
     argv = [
@@ -425,6 +441,7 @@ def build_argv(
         argv.extend(["--bitrate", str(int(bitrate))])
     if hub_url:
         argv.extend(["--hub-url", hub_url])
+    argv.append("--gray" if grayscale else "--color")
     argv.extend(run.flags)
     return argv
 
@@ -1239,6 +1256,7 @@ def run_matrix(
     verdict=False,
     min_coverage=0.8,
     measure_video_seconds=MEASURE_VIDEO_SECONDS,
+    grayscale=True,
 ):
     """Run every spec, write CSV incrementally, and keep going after failures."""
     if main_func is None:
@@ -1261,6 +1279,7 @@ def run_matrix(
             hub_url=hub_url,
             source=source,
             bitrate=bitrate,
+            grayscale=grayscale,
         )
         error = None
         try:
@@ -1314,6 +1333,7 @@ def main(argv=None):
                 modes=args.mode,
                 resolutions=args.res,
                 all_resolutions=args.all_resolutions,
+                grayscale=args.gray,
             )
         except (video_fixtures.VideoFixtureError, BenchmarkError) as exc:
             parser.error(str(exc))
@@ -1394,6 +1414,7 @@ def main(argv=None):
                     if args.full_video
                     else args.measure_video_seconds
                 ),
+                grayscale=args.gray,
             )
     finally:
         uninstall_instrumentation()

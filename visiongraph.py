@@ -327,7 +327,7 @@ def main(argv=None):
         if not video_path.is_file():
             parser.error(f"video file {video_path} does not exist")
         try:
-            raw_source = sources.VideoFileSource(video_path)
+            raw_source = sources.VideoFileSource(video_path, grayscale=args.gray)
         except video_fixtures.VideoFixtureError as exc:
             parser.error(str(exc))
         target = (raw_source.width, raw_source.height)

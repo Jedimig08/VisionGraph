@@ -592,7 +592,7 @@ class VideoMatrixTests(unittest.TestCase):
             ), mock.patch.object(
                 benchmark.video_fixtures,
                 "ensure_downscaled_variant",
-                side_effect=lambda video, target, fit=None: video,
+                side_effect=lambda video, target, fit=None, grayscale=True: video,
             ):
                 runs = benchmark.build_video_run_matrix(
                     [video], fit="stretch", all_resolutions=True
@@ -904,6 +904,7 @@ class VideoRecorderTests(unittest.TestCase):
             modes=None,
             resolutions=None,
             all_resolutions=False,
+            grayscale=True,
         )
         self.assertEqual(captured["camera_id"], "2")
         self.assertEqual(len(captured["runs"]), 1)
@@ -954,7 +955,7 @@ class VideoRecorderTests(unittest.TestCase):
                 )
         self.assertEqual(result, 0)
         build_matrix.assert_called_once_with(
-            [video], fit="pad", camera_id=None, marker_area=None, modes=None, resolutions=None, all_resolutions=False
+            [video], fit="pad", camera_id=None, marker_area=None, modes=None, resolutions=None, all_resolutions=False, grayscale=True
         )
 
     def test_main_live_requires_camera_id(self):

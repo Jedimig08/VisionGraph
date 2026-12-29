@@ -308,15 +308,17 @@ def resize_frame(frame, target_size, fit="pad"):
     )
 
 
-def variant_path(video, target_size, fit="pad"):
+def variant_path(video, target_size, fit="pad", grayscale=False):
     if fit not in FIT_MODES:
         raise ValueError(f"fit must be one of {', '.join(FIT_MODES)}")
     width, height = parse_resolution(target_size)
     stem = f"{Path(video).stem}_{width}x{height}_{fit}"
+    if grayscale:
+        stem += "_gray"
     return Path(video).parent / DOWNSCALED_DIR_NAME / f"{stem}.mp4"
 
 
-def cached_variants(video):
+def cached_variants(video, grayscale=None):
     """Return existing, valid downscaled variants belonging to ``video``.
 
     Unlike :func:`ensure_downscaled_variant`, this read-only enumerator never
@@ -334,7 +336,7 @@ def cached_variants(video):
 
     fit_pattern = "|".join(re.escape(fit) for fit in FIT_MODES)
     pattern = re.compile(
-        rf"^{re.escape(source.stem)}_(\d+)x(\d+)_({fit_pattern})\.mp4$"
+        rf"^{re.escape(source.stem)}_(\d+)x(\d+)_({fit_pattern})(_gray)?\.mp4$"
     )
     variants = []
     for path in sorted(directory.iterdir(), key=lambda item: item.name):
@@ -342,6 +344,8 @@ def cached_variants(video):
             continue
         match = pattern.fullmatch(path.name)
         if match is None:
+            continue
+        if grayscale is not None and bool(match.group(4)) != bool(grayscale):
             continue
         try:
             target = parse_resolution((int(match.group(1)), int(match.group(2))))
@@ -373,7 +377,7 @@ def cached_variants(video):
     return variants
 
 
-def ensure_downscaled_variant(video, target_size, fit="pad", printer=print):
+def ensure_downscaled_variant(video, target_size, fit="pad", printer=print, grayscale=False):
     """Return a cached downscaled video at ``target_size``, creating it once.
 
     Native-resolution targets replay the original clip.  Variants carry a
@@ -387,7 +391,7 @@ def ensure_downscaled_variant(video, target_size, fit="pad", printer=print):
     probe = probe_video(source_path)
     if target == probe["resolution"]:
         return source_path
-    variant = variant_path(source_path, target, fit=fit)
+    variant = variant_path(source_path, target, fit=fit, grayscale=grayscale)
     timestamps = load_timestamps(variant)
     if (
         variant.is_file()
@@ -434,21 +438,42 @@ def ensure_downscaled_variant(video, target_size, fit="pad", printer=print):
         codec_ctx = getattr(stream, "cctx", stream)
         codec_ctx.width = int(target[0])
         codec_ctx.height = int(target[1])
-        codec_ctx.pix_fmt = "yuv444p"
+        codec_ctx.pix_fmt = "gray" if grayscale else "yuv444p"
         codec_ctx.options = {"crf": VARIANT_CRF, "preset": "veryfast"}
+        gray_frames = None
+        if grayscale:
+            gray_container = av.open(str(source_path))
+            gray_frames = (
+                frame.to_ndarray(format="gray")
+                for frame in gray_container.decode(video=0)
+            )
         while True:
-            ok, frame = capture.read()
+            if grayscale:
+                frame = next(gray_frames, None)
+                ok = frame is not None
+            else:
+                ok, frame = capture.read()
             if not ok:
                 break
             try:
-                msec = float(capture.get(cv2.CAP_PROP_POS_MSEC))
+                msec = float(capture.get(cv2.CAP_PROP_POS_MSEC)) if not grayscale else -1.0
             except (TypeError, ValueError):
                 msec = -1.0
+            if grayscale:
+                capture.grab()
+                try:
+                    msec = float(capture.get(cv2.CAP_PROP_POS_MSEC))
+                except (TypeError, ValueError):
+                    msec = -1.0
             resized = resize_frame(frame, target, fit=fit)
-            rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
-            for packet in stream.encode(
-                av.VideoFrame.from_ndarray(rgb, format="rgb24")
-            ):
+            if grayscale:
+                encoded = av.VideoFrame.from_ndarray(
+                    np.ascontiguousarray(resized), format="gray"
+                )
+            else:
+                rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+                encoded = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            for packet in stream.encode(encoded):
                 output.mux(packet)
             timestamp = msec / 1000.0 if msec >= 0 and math.isfinite(msec) else None
             if timestamp is None:

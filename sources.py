@@ -306,10 +306,11 @@ class VideoFileSource:
 
     is_video = True
 
-    def __init__(self, path, loop=False, on_error=print):
+    def __init__(self, path, loop=False, on_error=print, grayscale=False):
         self.path = str(path)
         self.loop = bool(loop)
         self.on_error = on_error
+        self.grayscale = bool(grayscale)
         self._capture = None
         self._closed = False
         self._first_frame = None
@@ -380,6 +381,11 @@ class VideoFileSource:
         self._last_time = self.time
         return self.time
 
+    def _convert(self, frame):
+        if self.grayscale and frame is not None and frame.ndim == 3:
+            return cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        return frame
+
     def read(self):
         if self._closed or self._capture is None:
             return None
@@ -403,7 +409,7 @@ class VideoFileSource:
             timestamp = self._capture_time(self._capture)
         self._frame_time(timestamp)
         self._frames_read += 1
-        return frame
+        return self._convert(frame)
 
     def reopen(self, path=None):
         self.close()

@@ -187,6 +187,7 @@ def discover_video_cases(
     res_filter=None,
     camera_id=None,
     rotate_modes=False,
+    grayscale=True,
 ):
     """Build the case matrix for ``videos`` under an explicit policy.
 
@@ -226,7 +227,7 @@ def discover_video_cases(
             # Include the native clip even when it is below the normal --res
             # eligibility floor. Cached variants must match the fit.
             targets = [(source_resolution, video, fit)]
-            variants = video_fixtures.cached_variants(video)
+            variants = video_fixtures.cached_variants(video, grayscale=grayscale)
             if not variants and res_filter is None:
                 messages.append(
                     f"Warning: {video.name} has no cached variants, so only "
