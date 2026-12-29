@@ -206,6 +206,56 @@ class H264WebSocketSource:
         self._disconnect()
 
 
+
+class RawGrayWebSocketSource:
+    """Raw Y-plane websocket source (measuring/debugging transport)."""
+
+    def __init__(self, url, timeout=20.0, on_error=print):
+        self.url = url
+        self.timeout = timeout
+        self.on_error = on_error
+        self._socket = None
+        self._closed = False
+        import urllib.parse
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        res = query.get("res", ["1280x720"])[0]
+        width, height = res.lower().split("x")
+        self.width, self.height = int(width), int(height)
+
+    def read(self):
+        while not self._closed:
+            if self._socket is None:
+                try:
+                    from websockets.sync.client import connect
+                    self._socket = connect(
+                        self.url, max_size=self.width * self.height * 2,
+                        open_timeout=self.timeout,
+                    )
+                except Exception as exc:
+                    self.on_error(f"Unable to open raw gray stream: {exc}")
+                    return None
+            try:
+                message = self._socket.recv(timeout=self.timeout)
+            except Exception:
+                self.close()
+                return None
+            if isinstance(message, (bytes, bytearray)) and \
+                    len(message) == self.width * self.height:
+                return np.frombuffer(bytes(message), np.uint8).reshape(
+                    self.height, self.width
+                ).copy()
+        return None
+
+    def close(self):
+        self._closed = True
+        socket, self._socket = self._socket, None
+        if socket is not None:
+            try:
+                socket.close()
+            except Exception:
+                pass
+
+
 class MjpegSource:
     """MJPEG source that transparently reconnects when the stream drops."""
 
