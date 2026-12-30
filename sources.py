@@ -216,14 +216,20 @@ class FfmpegH264Source:
     gray (Y plane) or bgr24 over a pipe.  Heavier than PyAV (pipe
     copies, process management) but the same libavcodec decoder.
     Resolution is parsed from the stream URL ``res=WxH``.
+
+    Reconnects on drops like H264WebSocketSource: read() returns
+    None only after close().  A generation counter stops a stale
+    pump thread from a dead connection writing into, or killing,
+    the replacement ffmpeg process.
     """
 
-    def __init__(self, url, timeout=20.0, on_error=print, grayscale=False):
-        import subprocess
-        import threading
+    def __init__(self, url, timeout=20.0,
+                 retry_seconds=STREAM_RETRY_SECONDS,
+                 on_error=print, grayscale=False):
         import urllib.parse
         self.url = url
         self.timeout = timeout
+        self.retry_seconds = retry_seconds
         self.on_error = on_error
         self.grayscale = bool(grayscale)
         query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
@@ -231,41 +237,88 @@ class FfmpegH264Source:
         width, height = res.lower().split("x")
         self.width, self.height = int(width), int(height)
         self.channels = 1 if grayscale else 3
-        fmt = "gray" if grayscale else "bgr24"
         self._closed = False
+        self._proc = None
+        self._pump_thread = None
+        self._generation = 0
+
+    def _start(self):
+        import subprocess
+        import threading
+        fmt = "gray" if self.grayscale else "bgr24"
+        self._generation += 1
+        generation = self._generation
         self._proc = subprocess.Popen(
             ["ffmpeg", "-v", "error", "-f", "h264", "-i", "-",
              "-f", "rawvideo", "-pix_fmt", fmt, "-"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
-        threading.Thread(target=self._pump, daemon=True).start()
+        proc = self._proc
+        self._pump_thread = threading.Thread(
+            target=self._pump, args=(generation, proc), daemon=True
+        )
+        self._pump_thread.start()
 
-    def _pump(self):
+    def _stop_current(self):
+        self._generation += 1
+        proc, self._proc = self._proc, None
+        self._pump_thread = None
+        if proc is not None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+
+    def _pump(self, generation, proc):
         try:
             from websockets.sync.client import connect
             with connect(self.url, max_size=H264_MAX_MESSAGE_BYTES,
                          open_timeout=self.timeout) as socket:
-                while not self._closed:
+                while not self._closed and generation == self._generation:
                     message = socket.recv(timeout=self.timeout)
                     if isinstance(message, (bytes, bytearray)):
-                        self._proc.stdin.write(bytes(message))
-                        self._proc.stdin.flush()
+                        proc.stdin.write(bytes(message))
+                        proc.stdin.flush()
         except Exception as exc:
-            if not self._closed:
-                self.on_error(f"ffmpeg H.264 stream error: {exc}")
-            self.close()
+            if not self._closed and generation == self._generation:
+                self.on_error(
+                    "ffmpeg H.264 stream error; reconnecting in "
+                    f"{self.retry_seconds:g} seconds... ({exc})"
+                )
+                # kill ffmpeg so read() sees EOF and reconnects
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
 
     def read(self):
         size = self.width * self.height * self.channels
         while not self._closed:
+            if self._proc is None:
+                try:
+                    self._start()
+                except Exception as exc:
+                    self.on_error(
+                        f"Unable to start ffmpeg decoder: {exc}. "
+                        f"Retrying in {self.retry_seconds:g} seconds..."
+                    )
+                    time.sleep(self.retry_seconds)
+                    continue
             data = self._proc.stdout.read(size)
-            if not data or len(data) < size:
-                return None
-            frame = np.frombuffer(data, np.uint8)
-            if self.channels == 1:
-                return frame.reshape(self.height, self.width).copy()
-            return frame.reshape(self.height, self.width, 3).copy()
+            if data and len(data) == size:
+                frame = np.frombuffer(data, np.uint8)
+                if self.channels == 1:
+                    return frame.reshape(self.height, self.width).copy()
+                return frame.reshape(self.height, self.width, 3).copy()
+            # EOF / short read: stream dropped, reconnect like PyAV
+            self._stop_current()
+            if not self._closed:
+                time.sleep(self.retry_seconds)
         return None
 
     def __iter__(self):
@@ -275,13 +328,16 @@ class FfmpegH264Source:
                 return
             yield frame
 
+    def reopen(self, url=None):
+        """Drop the current connection and start a fresh one, optionally at a new URL."""
+        self.close()
+        if url is not None:
+            self.url = url
+        self._closed = False
+
     def close(self):
         self._closed = True
-        try:
-            self._proc.kill()
-        except Exception:
-            pass
-
+        self._stop_current()
 
 def h264_source(url, grayscale=False, **kwargs):
     """Best H.264 source for this device: PyAV, else ffmpeg CLI."""

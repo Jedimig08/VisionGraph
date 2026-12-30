@@ -569,3 +569,56 @@ class H264SourceSelectionTests(unittest.TestCase):
                 )
                 cls.assert_called_once()
                 self.assertTrue(cls.call_args.kwargs["grayscale"])
+
+
+class _FakeProc:
+    def __init__(self, chunks):
+        import io
+        self.stdout = io.BytesIO(b"".join(chunks))
+        self.killed = False
+
+    def kill(self):
+        self.killed = True
+
+    def wait(self, timeout=None):
+        return 0
+
+
+class FfmpegReconnectTests(unittest.TestCase):
+    def _source(self, procs, grayscale=True):
+        src = sources.FfmpegH264Source(
+            "ws://hub/h264-ws/0?res=4x2", retry_seconds=0,
+            on_error=lambda *_: None, grayscale=grayscale,
+        )
+        queue = list(procs)
+
+        def fake_start():
+            src._generation += 1
+            src._proc = queue.pop(0)
+
+        src._start = fake_start
+        return src
+
+    def test_reconnects_after_drop(self):
+        frame = bytes(range(8))  # 4x2 gray
+        src = self._source([_FakeProc([frame]), _FakeProc([frame])])
+        self.assertEqual(src.read().shape, (2, 4))
+        # second read hits EOF on first proc, reconnects, gets frame
+        self.assertEqual(src.read().shape, (2, 4))
+
+    def test_close_stops_reconnect(self):
+        src = self._source([_FakeProc([])])
+        src.close()
+        self.assertIsNone(src.read())
+
+    def test_reopen_new_url(self):
+        frame = bytes(range(8))
+        src = self._source([_FakeProc([frame])])
+        src.reopen("ws://hub/h264-ws/1?res=4x2")
+        self.assertEqual(src.url, "ws://hub/h264-ws/1?res=4x2")
+        self.assertEqual(src.read().shape, (2, 4))
+
+    def test_colour_frame_shape(self):
+        frame = bytes(4 * 2 * 3)
+        src = self._source([_FakeProc([frame])], grayscale=False)
+        self.assertEqual(src.read().shape, (2, 4, 3))
