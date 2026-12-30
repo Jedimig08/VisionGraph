@@ -191,7 +191,7 @@ class ArgvConfigTests(unittest.TestCase):
         self.assertEqual(config["grayscale_mode"], "mono")
         self.assertEqual(
             machine_config.load_stream_setup(),
-            {"resolution": "1920x1440", "fps": 2},
+            {"resolution": "1920x1440", "fps": 30},
         )
         self.assertEqual(
             machine_config.load_stream_modes_by_resolution(),
@@ -202,18 +202,30 @@ class ArgvConfigTests(unittest.TestCase):
         )
         self.assertEqual(again["grayscale_mode"], "gl")
 
-    def test_res_and_fps_flags_update_saved_setup_without_mode(self):
-        machine_config.save_stream_config("1920x1440", 30, {"1920x1440": "gl"})
-        config = self.resolve(self.args(fps=15, grayscale_mode=None))
-        self.assertEqual(config["grayscale_mode"], "gl")
+    def test_res_and_fps_flags_are_one_run_only(self):
+        machine_config.save_stream_config(
+            "1920x1440", 30, {"1920x1440": "gl", "640x480": "mono"}
+        )
+        config = self.resolve(
+            self.args(camera_id="0", res="640x480", fps=15, grayscale_mode=None)
+        )
+        self.assertEqual(config["resolution"], (640, 480))
+        self.assertEqual(config["fps"], 15.0)
+        self.assertEqual(config["grayscale_mode"], "mono")
         self.assertEqual(
             machine_config.load_stream_setup(),
-            {"resolution": "1920x1440", "fps": 15},
+            {"resolution": "1920x1440", "fps": 30},
         )
         self.assertEqual(
             machine_config.load_stream_modes_by_resolution(),
-            {"1920x1440": "gl"},
+            {"1920x1440": "gl", "640x480": "mono"},
         )
+        again = self.resolve(
+            self.args(camera_id="2", res=None, fps=None, grayscale_mode=None)
+        )
+        self.assertEqual(again["resolution"], (1920, 1440))
+        self.assertEqual(again["fps"], 30.0)
+        self.assertEqual(again["grayscale_mode"], "gl")
 
     def test_legacy_stream_setup_still_resolves_for_old_resolution_only(self):
         machine_config.save_stream_setup("1920x1440", 30)

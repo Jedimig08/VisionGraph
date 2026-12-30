@@ -79,8 +79,17 @@ def parse_marker_area(value):
 def add_arguments(parser, *, marker_area=False, limit=False):
     """Add the shared configuration flags to an argparse parser."""
     parser.add_argument("--camera-id")
-    parser.add_argument("--res")
-    parser.add_argument("--fps", type=float)
+    parser.add_argument(
+        "--res",
+        help="stream resolution for this run only (default: benchmark "
+        "resolution in stream_setup)",
+    )
+    parser.add_argument(
+        "--fps",
+        type=float,
+        help="stream fps for this run only (default: benchmark fps in "
+        "stream_setup)",
+    )
     parser.add_argument(
         "--grayscale-mode",
         choices=["color", "colour", "mono", "gl"],
@@ -193,11 +202,8 @@ def resolve(
     else:
         resolution_key = f"{resolution[0]}x{resolution[1]}"
         grayscale_mode = saved_modes.get(resolution_key, "color")
-    if getattr(args, "res", None) or getattr(args, "fps", None) is not None:
-        try:
-            machine_config.save_stream_setup(tuple(resolution), fps)
-        except OSError:
-            pass
+    # Benchmark owns the saved default resolution/fps/mode table. Explicit
+    # --res/--fps/--grayscale-mode flags affect this run only.
 
     config = {
         "camera": camera,
