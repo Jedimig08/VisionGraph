@@ -9,7 +9,6 @@ import numpy as np
 @dataclass(frozen=True)
 class RoiConfig:
     enabled: bool = False
-    previous_with_roi: bool = False
     geometric_detection: bool = False
     corner_box_px: int = 140
     carriage_box_px: int = 180
@@ -29,11 +28,7 @@ class RoiConfig:
             or float(self.marker_size_ratio) <= 0
         ):
             raise ValueError("Marker size ratio must be positive and finite")
-        if bool(self.previous_with_roi) and bool(self.geometric_detection):
-            raise ValueError("Choose either previous-with-ROI or geometric detection")
-        if bool(self.enabled) and not (
-            bool(self.previous_with_roi) or bool(self.geometric_detection)
-        ):
+        if bool(self.enabled) and not (bool(self.geometric_detection)):
             object.__setattr__(self, "geometric_detection", True)
 
 
