@@ -79,6 +79,22 @@ class CheckModeTests(unittest.TestCase):
             "colour ok; CameraX fallback",
         )
 
+    def test_decoder_lag_flagged_when_encoded_far_above_decoded(self):
+        verdict = tc.verdict_for(
+            "colour", 40.0,
+            {"h264Pipeline": "camera2-surface", "grayscaleMode": "off"},
+            encoded_fps=29.9, decoded_fps=7.9,
+        )
+        self.assertIn("DECODER LAG encoded 29.9 decoded 7.9", verdict)
+
+    def test_no_decoder_lag_when_decoded_keeps_up(self):
+        verdict = tc.verdict_for(
+            "gl", 0.0,
+            {"h264Pipeline": "camera2-surface", "grayscaleMode": "gl"},
+            encoded_fps=30.0, decoded_fps=29.9,
+        )
+        self.assertEqual(verdict, "gray ok")
+
     def test_raw_camerax_pipeline_is_not_fallback_warning(self):
         self.assertEqual(
             tc.verdict_for("raw", 0.0, {"h264Pipeline": "camerax"}),
@@ -150,6 +166,8 @@ def make_row(mode, fps, spread=0.0, stats=None, resolution="960x720",
         "resolution": resolution,
         "frames": frames,
         "fps": fps,
+        "encoded_fps": stats.get("encodedFps"),
+        "decoded_fps": fps,
         "spread": spread if frames else None,
         "brightness": 100.0 if frames else None,
         "pipeline": stats.get("h264Pipeline"),
@@ -477,3 +495,22 @@ def test_main_benchmark_failed_cell_does_not_crash_sweep(tmp_path, monkeypatch, 
     assert json.loads(config_path.read_text(encoding="utf-8"))[
         "stream_modes_by_resolution"
     ] == {"960x720": "mono", "640x480": "mono"}
+
+
+def test_benchmark_table_shows_encoded_and_decoded_fps():
+    row = make_row(
+        "colour", 7.9, 40.0,
+        stats={
+            "h264Pipeline": "camera2-surface",
+            "grayscaleMode": "off",
+            "encodedFps": 29.9,
+        },
+        resolution="4000x3000",
+    )
+    row["verdict"] = tc.verdict_for(
+        "colour", 40.0, row["stats"], encoded_fps=29.9, decoded_fps=7.9
+    )
+    table = tc.format_benchmark_table([row])
+    assert "enc_fps" in table and "dec_fps" in table
+    assert "29.9" in table and "7.9" in table
+    assert "DECODER LAG" in table

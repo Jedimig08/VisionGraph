@@ -23,6 +23,7 @@ import urllib.parse
 import urllib.request
 
 import camera_select
+import discovery
 import machine_config
 import setup_config
 import sources
@@ -37,6 +38,8 @@ BENCHMARK_SECONDS = 8.0
 DEFAULT_MIN_FPS = 15.0
 MODE_FPS_CUTOFF = 1.0
 STATS_INTERVAL_SECONDS = 1.0
+DECODER_LAG_MIN_GAP_FPS = 5.0
+DECODER_LAG_MAX_RATIO = 0.8
 
 
 def mode_url(hub_url, camera_id, mode, resolution, fps=30, bitrate=8_000_000):
@@ -86,12 +89,22 @@ def apply_stats(row, stats):
     row["pipeline"] = stats.get("h264Pipeline")
     row["grayscale_mode"] = stats.get("grayscaleMode")
     row["locks"] = stats.get("locksApplied")
+    encoded = stats.get("encodedFps", stats.get("currentFps"))
+    try:
+        row["encoded_fps"] = float(encoded) if encoded is not None else None
+    except (TypeError, ValueError):
+        row["encoded_fps"] = None
+    row["decoded_fps"] = row.get("fps", 0.0)
     row["stats"] = stats
     row["camerax_fallback"] = stats_has_camerax_fallback(stats)
     row["verdict"] = (
         "no frames"
         if row.get("frames", 0) <= 0
-        else verdict_for(row["mode"], row["spread"], stats)
+        else verdict_for(
+            row["mode"], row["spread"], stats,
+            encoded_fps=row["encoded_fps"],
+            decoded_fps=row["decoded_fps"],
+        )
     )
     return row
 
@@ -139,6 +152,10 @@ def check_mode(mode, url, seconds=10.0, source_factory=None,
                     last_stats_at = now
     finally:
         source.close()
+    if stats_fetch is not None:
+        fetched = stats_fetch()
+        if isinstance(fetched, dict) and fetched:
+            current_stats = fetched
     elapsed = max(0.001, clock() - (first or start))
     fps = frames / elapsed if frames else 0.0
     row = {
@@ -151,7 +168,7 @@ def check_mode(mode, url, seconds=10.0, source_factory=None,
     return apply_stats(row, current_stats)
 
 
-def verdict_for(mode, spread, stats):
+def verdict_for(mode, spread, stats, encoded_fps=None, decoded_fps=None):
     if mode == "raw":
         return "raw ok"
 
@@ -159,6 +176,16 @@ def verdict_for(mode, spread, stats):
     suffix = "; CameraX fallback" if stats_has_camerax_fallback(stats) else ""
     if not stats:
         suffix += "; stats unavailable"
+    if (
+        encoded_fps is not None
+        and decoded_fps is not None
+        and encoded_fps - decoded_fps >= DECODER_LAG_MIN_GAP_FPS
+        and decoded_fps < encoded_fps * DECODER_LAG_MAX_RATIO
+    ):
+        suffix += (
+            f"; DECODER LAG encoded {encoded_fps:.1f} "
+            f"decoded {decoded_fps:.1f}"
+        )
 
     if mode in ("mono", "gl"):
         if spread is None:
@@ -335,7 +362,8 @@ def format_benchmark_table(rows):
         [
             r["resolution"],
             r["mode"],
-            f"{r['fps']:.1f}",
+            "-" if r.get("encoded_fps") is None else f"{r['encoded_fps']:.1f}",
+            f"{r.get('decoded_fps', r['fps']):.1f}",
             "-" if r["spread"] is None else f"{r['spread']:.1f}",
             "-" if r["brightness"] is None else f"{r['brightness']:.0f}",
             r.get("pipeline") or "-",
@@ -348,7 +376,7 @@ def format_benchmark_table(rows):
     ]
     return tabulate(
         table,
-        headers=["res", "mode", "fps", "spread", "bright", "pipeline",
+        headers=["res", "mode", "enc_fps", "dec_fps", "spread", "bright", "pipeline",
                  "grayMode", "locks", "verdict", "chosen"],
     )
 
@@ -494,8 +522,9 @@ def main(argv=None):
     )
     parser.add_argument(
         "--hub-url",
-        default="http://127.0.0.1:8080",
-        help="CommandHub base URL (default: http://127.0.0.1:8080)",
+        default=None,
+        help="CommandHub base URL (default: saved hub URL, else "
+        "http://127.0.0.1:8080 on the phone)",
     )
     parser.add_argument("--camera-id", default=None)
     parser.add_argument(
@@ -552,6 +581,10 @@ def main(argv=None):
         "every supported resolution reported by CommandHub",
     )
     args = parser.parse_args(argv)
+    if args.hub_url:
+        discovery.use_static_url(args.hub_url)
+    else:
+        args.hub_url = discovery.load_last_hub_url() or discovery.LOCAL_HUB_URL
     if args.benchmark and args.modes != list(MODES):
         parser.error(
             "--modes is only for single-check mode; benchmark always tests "
@@ -593,7 +626,8 @@ def main(argv=None):
     table = [
         [
             r["mode"],
-            f"{r['fps']:.1f}",
+            "-" if r.get("encoded_fps") is None else f"{r['encoded_fps']:.1f}",
+            f"{r.get('decoded_fps', r['fps']):.1f}",
             "-" if r["spread"] is None else f"{r['spread']:.1f}",
             "-" if r["brightness"] is None else f"{r['brightness']:.0f}",
             r["pipeline"] or "-",
@@ -605,7 +639,7 @@ def main(argv=None):
     ]
     print(tabulate(
         table,
-        headers=["mode", "fps", "spread", "bright", "pipeline",
+        headers=["mode", "enc_fps", "dec_fps", "spread", "bright", "pipeline",
                  "grayMode", "locks", "verdict"],
     ))
     return 0
