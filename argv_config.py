@@ -81,6 +81,12 @@ def add_arguments(parser, *, marker_area=False, limit=False):
     parser.add_argument("--camera-id")
     parser.add_argument("--res")
     parser.add_argument("--fps", type=float)
+    parser.add_argument(
+        "--grayscale-mode",
+        choices=["color", "colour", "mono", "gl"],
+        help="CommandHub stream mode: color, mono, or gl "
+        "(default: saved stream_setup, else color)",
+    )
     if marker_area:
         parser.add_argument("--marker-area", help="marker area as WxH in mm, e.g. 600x400")
         parser.add_argument("--marker-width", type=float, help=argparse.SUPPRESS)
@@ -130,7 +136,16 @@ def resolve(
             format_error(argv, "camera-id", str(exc), camera_options(cameras))
         ) from exc
 
+    try:
+        saved_setup = machine_config.load_stream_setup()
+    except (OSError, ValueError) as exc:
+        raise ConfigError(
+            format_error(argv, "res", f"invalid saved machine config: {exc}")
+        ) from exc
+
     raw_resolution = getattr(args, "res", None)
+    if not raw_resolution and saved_setup:
+        raw_resolution = saved_setup["resolution"]
     if not raw_resolution:
         raise ConfigError(
             format_error(argv, "res", "missing", resolution_options(camera))
@@ -156,6 +171,8 @@ def resolve(
         )
 
     fps = getattr(args, "fps", None)
+    if fps is None and saved_setup:
+        fps = saved_setup["fps"]
     try:
         fps = float(fps)
     except (TypeError, ValueError) as exc:
@@ -163,12 +180,39 @@ def resolve(
     if not math.isfinite(fps) or fps <= 0:
         raise ConfigError(format_error(argv, "fps", "must be a positive finite number"))
 
+    grayscale_mode = getattr(args, "grayscale_mode", None)
+    if not grayscale_mode and saved_setup:
+        grayscale_mode = saved_setup["grayscale_mode"]
+    grayscale_mode = str(grayscale_mode or "color").lower()
+    if grayscale_mode == "colour":
+        grayscale_mode = "color"
+    if grayscale_mode not in machine_config.STREAM_GRAYSCALE_MODES:
+        raise ConfigError(
+            format_error(
+                argv,
+                "grayscale-mode",
+                "must be one of color, mono, gl",
+            )
+        )
+    if (
+        getattr(args, "res", None)
+        or getattr(args, "fps", None) is not None
+        or getattr(args, "grayscale_mode", None)
+    ):
+        try:
+            machine_config.save_stream_setup(
+                tuple(resolution), fps, grayscale_mode
+            )
+        except OSError:
+            pass
+
     config = {
         "camera": camera,
         "cameras": cameras,
         "camera_id": str(camera.get("id", "")),
         "resolution": tuple(resolution),
         "fps": fps,
+        "grayscale_mode": grayscale_mode,
         "marker_width": None,
         "marker_height": None,
         "area": None,
@@ -203,6 +247,7 @@ def resolve_video(
         "camera_id": None,
         "resolution": None,
         "fps": None,
+        "grayscale_mode": "color",
         "marker_width": None,
         "marker_height": None,
         "area": None,

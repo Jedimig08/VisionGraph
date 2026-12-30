@@ -133,9 +133,18 @@ def choose_resolution_steps(camera, width=MODERATE_WIDTH, height=MODERATE_HEIGHT
     return unique
 
 
-def stream_url(camera, width=MODERATE_WIDTH, height=MODERATE_HEIGHT, fps=MODERATE_FPS):
+def stream_url(
+    camera,
+    width=MODERATE_WIDTH,
+    height=MODERATE_HEIGHT,
+    fps=MODERATE_FPS,
+    grayscale=False,
+):
     """Build the camera stream URL for the selected camera and resolution."""
-    return f"{discovery.app_url()}/stream/{camera['id']}?res={width}x{height}&fps={fps:g}"
+    url = f"{discovery.app_url()}/stream/{camera['id']}?res={width}x{height}&fps={fps:g}"
+    if grayscale:
+        url += "&grayscale=true"
+    return url
 
 
 def validate_h264_fps(fps):
@@ -176,6 +185,7 @@ def h264_url(
     height=MODERATE_HEIGHT,
     fps=MODERATE_FPS,
     bitrate=None,
+    grayscale_mode="color",
 ):
     """Build the CommandHub H.264 WebSocket URL for a camera."""
     rate = validate_h264_fps(fps)
@@ -191,11 +201,17 @@ def h264_url(
     }.get(parts.scheme.lower(), "ws")
     camera_id = urllib.parse.quote(str(camera["id"]), safe="")
     path = f"{parts.path.rstrip('/')}/h264-ws/{camera_id}"
-    query = urllib.parse.urlencode(
-        {
-            "res": f"{int(width)}x{int(height)}",
-            "fps": rate,
-            "bitrate": rate_bits,
-        }
-    )
+    mode = str(grayscale_mode or "color").lower()
+    if mode == "colour":
+        mode = "color"
+    if mode not in ("color", "mono", "gl"):
+        raise ValueError("grayscale_mode must be one of color, mono, gl")
+    query_values = {
+        "res": f"{int(width)}x{int(height)}",
+        "fps": rate,
+        "bitrate": rate_bits,
+    }
+    if mode in ("mono", "gl"):
+        query_values["grayscale"] = mode
+    query = urllib.parse.urlencode(query_values)
     return urllib.parse.urlunsplit((scheme, parts.netloc, path, query, ""))

@@ -358,10 +358,16 @@ def main(argv=None):
     else:
         width, height = config["resolution"]
         requested_fps = config["fps"]
+        grayscale_mode = config.get("grayscale_mode", "color")
         if args.source == "h264":
             try:
                 stream_url = camera_select.h264_url(
-                    camera, width, height, requested_fps, args.bitrate
+                    camera,
+                    width,
+                    height,
+                    requested_fps,
+                    args.bitrate,
+                    grayscale_mode=grayscale_mode,
                 )
             except (RuntimeError, ValueError) as exc:
                 parser.error(str(exc))
@@ -369,13 +375,17 @@ def main(argv=None):
             effective = args.bitrate or camera_select.scaled_bitrate(
                 width, height, requested_fps
             )
-            source_label = f"H.264 at {effective} bps"
+            source_label = f"H.264 {grayscale_mode} at {effective} bps"
         else:
             stream_url = camera_select.stream_url(
-                camera, width, height, requested_fps
+                camera,
+                width,
+                height,
+                requested_fps,
+                grayscale=grayscale_mode != "color",
             )
             source = sources.MjpegSource(stream_url, grayscale=args.gray)
-            source_label = "MJPEG"
+            source_label = f"MJPEG {grayscale_mode}"
         print(
             f"Selected camera {camera['id']} "
             f"({camera.get('facing')} {camera.get('type')}) "

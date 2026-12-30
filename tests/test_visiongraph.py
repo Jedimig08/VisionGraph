@@ -25,6 +25,7 @@ def make_config():
         "camera_id": "2",
         "resolution": (640, 480),
         "fps": 2.0,
+        "grayscale_mode": "gl",
         "marker_width": 600.0,
         "marker_height": 400.0,
         "area": None,
@@ -179,6 +180,7 @@ class LiveSourceSelectionTests(unittest.TestCase):
         camera, width, height, fps, bitrate = h264_url.call_args.args
         self.assertEqual(camera["id"], "2")
         self.assertEqual((width, height, fps, bitrate), (640, 480, 2.0, 12000000))
+        self.assertEqual(h264_url.call_args.kwargs["grayscale_mode"], "gl")
         require.assert_called_once_with()
         h264_source.assert_called_once()
         stream_url.assert_not_called()
@@ -189,7 +191,7 @@ class LiveSourceSelectionTests(unittest.TestCase):
             ["--source", "mjpeg", "--marker-area", "600x400"]
         )
         stream_url.assert_called_once_with(
-            mock.ANY, 640, 480, 2.0
+            mock.ANY, 640, 480, 2.0, grayscale=True
         )
         mjpeg_source.assert_called_once_with("http://hub/stream/2", grayscale=True)
         h264_url.assert_not_called()

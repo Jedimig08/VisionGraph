@@ -41,6 +41,7 @@ class ArgvConfigTests(unittest.TestCase):
             "camera_id": "2",
             "res": "1920x1440",
             "fps": 2.0,
+            "grayscale_mode": None,
             "marker_width": None,
             "marker_height": None,
             "limit_scale": None,
@@ -154,6 +155,28 @@ class ArgvConfigTests(unittest.TestCase):
         machine_config.save_marker_area(210, 297)
         config = self.resolve(self.args(), require_marker_area=True)
         self.assertEqual((config["marker_width"], config["marker_height"]), (210.0, 297.0))
+
+    def test_saved_stream_setup_is_used_when_no_flags(self):
+        machine_config.save_stream_setup("1920x1440", 30, "gl")
+        config = self.resolve(
+            self.args(res=None, fps=None, grayscale_mode=None)
+        )
+        self.assertEqual(config["resolution"], (1920, 1440))
+        self.assertEqual(config["fps"], 30.0)
+        self.assertEqual(config["grayscale_mode"], "gl")
+
+    def test_stream_setup_flags_override_and_update_saved(self):
+        machine_config.save_stream_setup("1920x1440", 30, "gl")
+        config = self.resolve(self.args(grayscale_mode="mono"))
+        self.assertEqual(config["grayscale_mode"], "mono")
+        self.assertEqual(
+            machine_config.load_stream_setup(),
+            {
+                "resolution": "1920x1440",
+                "fps": 2,
+                "grayscale_mode": "mono",
+            },
+        )
 
     def test_marker_area_flag_overrides_and_updates_saved(self):
         machine_config.save_marker_area(210, 297)

@@ -57,3 +57,24 @@ def test_camera_id_round_trip_and_preserves_marker(tmp_path):
 def test_camera_id_empty_rejected(tmp_path):
     with pytest.raises(ValueError):
         machine_config.save_camera_id("  ", tmp_path / "machine.json")
+
+
+def test_stream_setup_round_trip_and_preserves_other_defaults(tmp_path):
+    path = tmp_path / "machine.json"
+    assert machine_config.load_stream_setup(path) is None
+    machine_config.save_camera_id("2", path)
+    machine_config.save_stream_setup((960, 720), 30, "gl", path)
+    assert machine_config.load_stream_setup(path) == {
+        "resolution": "960x720",
+        "fps": 30,
+        "grayscale_mode": "gl",
+    }
+    assert machine_config.load_camera_id(path) == "2"
+
+
+def test_stream_setup_colour_alias_and_invalid_mode(tmp_path):
+    path = tmp_path / "machine.json"
+    machine_config.save_stream_setup("1280x720", 30, "colour", path)
+    assert machine_config.load_stream_setup(path)["grayscale_mode"] == "color"
+    with pytest.raises(ValueError):
+        machine_config.save_stream_setup("1280x720", 30, "gray", path)
