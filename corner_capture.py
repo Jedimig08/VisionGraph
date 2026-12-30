@@ -127,7 +127,7 @@ def cell_url(hub_url, camera_id, cell, fps):
             "fps": int(fps),
             "bitrate": cell.bitrate_bps,
         }
-        if cell.transport == "h264-gray":
+        if cell.transport == "h264-gl":
             query["grayscale"] = "gl"
     return urllib.parse.urlunsplit(
         (scheme, netloc, path, urllib.parse.urlencode(query), "")
@@ -661,7 +661,7 @@ def capture_quality_cell(context, cell):
             )
         extra = {"probe_frames": probe["frames"],
                  "codec": probe.get("codec") or "h264"}
-        if cell.transport == "h264-gray":
+        if cell.transport == "h264-gl":
             # Never trust the grayscale flag: verify the recording is
             # actually gray before it enters the session as evidence.
             spread = (context.spread or first_frame_spread)(provisional)
@@ -671,7 +671,7 @@ def capture_quality_cell(context, cell):
                 raise CaptureError(
                     f"grayscale stream is not gray (channel spread "
                     f"{spread:.1f} > {MAX_GRAY_SPREAD:g}); refusing to "
-                    "record it as a gray cell"
+                    "record it as a GL gray cell"
                 )
         stem = corner_session.build_stem(
             cell, args.device_name, args.camera_id, fps, stamp

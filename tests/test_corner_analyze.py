@@ -90,13 +90,13 @@ class TestCornerAnalyze(unittest.TestCase):
         self.assertIsNotNone(data["noise_floor"])
         cells = {c["transport"]: c for c in data["cells"]}
         self.assertGreater(
-            cells["h264-colour"]["psnr_mean"], cells["h264-gray"]["psnr_mean"]
+            cells["h264-colour"]["psnr_mean"], cells["h264-gl"]["psnr_mean"]
         )
         self.assertEqual(cells["h264-colour"]["actual_bitrate_mbps"], 1.0)
         self.assertIn("mean_offset", cells["h264-colour"])
         verdict = results["verdict"]["64x48"]
         self.assertEqual(verdict["h264-colour"]["min_bitrate_mbps"], 8.0)
-        self.assertIsNone(verdict["h264-gray"])
+        self.assertIsNone(verdict["h264-gl"])
 
 
 if __name__ == "__main__":

@@ -118,7 +118,7 @@ class CaptureSessionTests(unittest.TestCase):
         connect = FakeConnect([
             raw_events(clock, 55),       # raw reference (>= 50 frames)
             h264_events(clock),          # colour 8 Mbps
-            h264_events(clock),          # gray 8 Mbps
+            h264_events(clock),          # GL gray 8 Mbps
             raw_events(clock, 31),       # drift repeat (30 frames, stops)
         ])
         with tempfile.TemporaryDirectory() as directory:
@@ -143,8 +143,8 @@ class CaptureSessionTests(unittest.TestCase):
                 raw["frames"] * 640 * 480,
             )
             self.assertEqual(raw["frame_bytes"], 640 * 480)
-            gray = next(s for s in sidecars if s["transport"] == "h264-gray")
-            self.assertTrue(gray["grayscale"])
+            gl = next(s for s in sidecars if s["transport"] == "h264-gl")
+            self.assertTrue(gl["grayscale"])
             self.assertIn("grayscale=gl", connect.urls[2])
             self.assertIn("/gray-ws/2", connect.urls[0])
             session = corner_session.load_session(session_dir)
@@ -538,10 +538,11 @@ class CliTests(unittest.TestCase):
             corner_capture.cell_url("http://127.0.0.1:8080", "2", raw, 30),
             "ws://127.0.0.1:8080/gray-ws/2?res=640x480&fps=30",
         )
-        gray = corner_session.smoke_test_cells()[2]
+        gl = corner_session.smoke_test_cells()[2]
+        self.assertEqual(gl.transport, "h264-gl")
         self.assertIn("grayscale=gl",
                       corner_capture.cell_url("http://127.0.0.1:8080",
-                                              "2", gray, 30))
+                                              "2", gl, 30))
 
 
 class SceneSanityTests(unittest.TestCase):

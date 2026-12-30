@@ -19,7 +19,10 @@ import state_store
 RESOLUTIONS = ((640, 480), (960, 720), (1440, 1080), (1920, 1440), (4000, 3000))
 # H.264 bitrate sweep, Mbps.
 BITRATES_MBPS = (2, 4, 8, 16, 32)
-TRANSPORTS = ("raw", "h264-colour", "h264-gray")
+TRANSPORTS = ("raw", "h264-colour", "h264-gl")
+# Sessions recorded before 2026-12-30 called the GL grayscale cell
+# "h264-gray"; keep reading those, but write the explicit name now.
+LEGACY_TRANSPORT_ALIASES = {"h264-gray": "h264-gl"}
 PURPOSE = "corner-deviation"
 SESSION_FILE = "session.json"
 
@@ -28,6 +31,11 @@ SESSION_FILE = "session.json"
 _BITS_PER_PIXEL_FRAME = 0.09
 _MIN_BITRATE_BPS = 8_000_000
 _MAX_BITRATE_BPS = 50_000_000
+
+
+def normalize_transport(transport):
+    """Return the current transport name for a stored/legacy name."""
+    return LEGACY_TRANSPORT_ALIASES.get(str(transport), str(transport))
 
 
 class SessionError(RuntimeError):
@@ -115,6 +123,10 @@ class Cell:
     role: str  # "reference", "quality", "drift-check" or "sustained"
     bitrate_mbps: float | None = None
 
+    def __post_init__(self):
+        object.__setattr__(
+            self, "transport", normalize_transport(self.transport))
+
     @property
     def width(self):
         return int(self.resolution[0])
@@ -135,7 +147,7 @@ class Cell:
 
     @property
     def grayscale(self):
-        return self.transport in ("raw", "h264-gray")
+        return self.transport in ("raw", "h264-gl")
 
     @property
     def mode(self):
@@ -179,15 +191,15 @@ def quality_cells(resolutions=RESOLUTIONS, bitrates_mbps=BITRATES_MBPS,
     """The 60-cell quality matrix, in capture order.
 
     Resolution groups ascending; inside a group the raw reference, then
-    colour/gray pairs per bitrate ascending, then the raw drift repeat.
+    colour/GL-gray pairs per bitrate ascending, then the raw drift repeat.
     With the full matrix that is 55 quality captures plus 5 drift repeats.
     reverse=True flips bitrate and transport order inside each group
     (reference first, drift last either way), so a second pass cancels
     time/order drift instead of confounding it with bitrate.
     """
     bitrates = list(reversed(bitrates_mbps)) if reverse else list(bitrates_mbps)
-    transports = ("h264-gray", "h264-colour") if reverse else (
-        "h264-colour", "h264-gray")
+    transports = ("h264-gl", "h264-colour") if reverse else (
+        "h264-colour", "h264-gl")
     cells = []
     for resolution in resolutions:
         cells.append(Cell(len(cells) + 1, "quality", resolution, "raw", "reference"))
@@ -204,7 +216,7 @@ def quality_cells(resolutions=RESOLUTIONS, bitrates_mbps=BITRATES_MBPS,
 
 
 def sustained_cells(resolutions=RESOLUTIONS, fps=30):
-    """The 15 sustained runs: every resolution x raw/colour/gray.
+    """The 15 sustained runs: every resolution x raw/colour/GL gray.
 
     H.264 runs use the scaled bitrate the live system would use; raw has
     no bitrate. Transports interleave inside each resolution group.
@@ -213,7 +225,7 @@ def sustained_cells(resolutions=RESOLUTIONS, fps=30):
     for resolution in resolutions:
         bitrate_mbps = scaled_bitrate_bps(resolution[0], resolution[1], fps) / 1e6
         cells.append(Cell(len(cells) + 1, "sustained", resolution, "raw", "sustained"))
-        for transport in ("h264-colour", "h264-gray"):
+        for transport in ("h264-colour", "h264-gl"):
             cells.append(
                 Cell(len(cells) + 1, "sustained", resolution, transport,
                      "sustained", bitrate_mbps)
@@ -228,7 +240,7 @@ def smoke_test_cells(bitrate_mbps=8.0):
     return [
         Cell(1, "smoke-test", small, "raw", "reference"),
         Cell(2, "smoke-test", small, "h264-colour", "quality", float(bitrate_mbps)),
-        Cell(3, "smoke-test", small, "h264-gray", "quality", float(bitrate_mbps)),
+        Cell(3, "smoke-test", small, "h264-gl", "quality", float(bitrate_mbps)),
         Cell(4, "smoke-test", large, "raw", "reference"),
     ]
 
@@ -384,7 +396,7 @@ def validate_sidecar(sidecar):
         return errors
     if sidecar["purpose"] != PURPOSE:
         errors.append(f"purpose must be {PURPOSE!r}")
-    if sidecar["transport"] not in TRANSPORTS:
+    if normalize_transport(sidecar["transport"]) not in TRANSPORTS:
         errors.append(f"unknown transport {sidecar['transport']!r}")
     if not isinstance(sidecar["frame_times"], list):
         errors.append("frame_times must be a list")
@@ -447,6 +459,13 @@ def load_session(session_dir):
         raise SessionError(f"cannot read {path}: {exc}") from exc
     if not isinstance(session, dict) or session.get("purpose") != PURPOSE:
         raise SessionError(f"{path} is not a corner-deviation session")
+    for entry in session.get("cells", []):
+        if isinstance(entry, dict):
+            if "transport" in entry:
+                entry["transport"] = normalize_transport(entry["transport"])
+            if "key" in entry:
+                entry["key"] = str(entry["key"]).replace(
+                    "h264-gray", "h264-gl")
     return session
 
 

@@ -17,14 +17,14 @@ class MatrixTests(unittest.TestCase):
         transports = [cell.transport for cell in cells]
         self.assertEqual(transports.count("raw"), 10)
         self.assertEqual(transports.count("h264-colour"), 25)
-        self.assertEqual(transports.count("h264-gray"), 25)
-        # First group: raw, colour/gray pairs ascending, raw drift.
+        self.assertEqual(transports.count("h264-gl"), 25)
+        # First group: raw, colour/GL-gray pairs ascending, raw drift.
         first_group = cells[:12]
         self.assertEqual(
             [(c.transport, c.bitrate_mbps) for c in first_group],
             [("raw", None)]
             + [(t, float(b)) for b in (2, 4, 8, 16, 32)
-               for t in ("h264-colour", "h264-gray")]
+               for t in ("h264-colour", "h264-gl")]
             + [("raw", None)],
         )
         self.assertTrue(all(c.resolution == (640, 480) for c in first_group))
@@ -48,7 +48,7 @@ class MatrixTests(unittest.TestCase):
             [(c.transport, c.bitrate_mbps) for c in cells],
             [("raw", None)]
             + [(t, float(b)) for b in (3, 2, 1, 0.5)
-               for t in ("h264-gray", "h264-colour")]
+               for t in ("h264-gl", "h264-colour")]
             + [("raw", None)],
         )
         self.assertEqual([c.sequence for c in cells], list(range(1, 11)))
@@ -58,7 +58,7 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(len(cells), 15)
         self.assertEqual(
             [c.transport for c in cells[:3]],
-            ["raw", "h264-colour", "h264-gray"],
+            ["raw", "h264-colour", "h264-gl"],
         )
         bitrates = {c.resolution: c.bitrate_mbps for c in cells
                     if c.transport == "h264-colour"}
@@ -83,11 +83,11 @@ class NamingTests(unittest.TestCase):
                                       "20261228-213105"),
             "001_galaxy_camera2_640x480_raw_29.87fps_20261228-213105",
         )
-        gray = Cell(7, "quality", (1920, 1440), "h264-gray", "quality", 8.0)
+        gray = Cell(7, "quality", (1920, 1440), "h264-gl", "quality", 8.0)
         self.assertEqual(
             corner_session.build_stem(gray, "galaxy", "2", 24.5,
                                       "20261228-213105"),
-            "007_galaxy_camera2_1920x1440_h264-gray-8mbps_24.5fps_20261228-213105",
+            "007_galaxy_camera2_1920x1440_h264-gl-8mbps_24.5fps_20261228-213105",
         )
         drift = Cell(12, "quality", (640, 480), "raw", "drift-check")
         self.assertIn("_raw-drift_", corner_session.build_stem(
@@ -102,6 +102,11 @@ class NamingTests(unittest.TestCase):
             "013_galaxy_camera2_4000x3000_h264-colour-32.4mbps"
             "_sustained_24.36fps_20261228-220000",
         )
+
+    def test_legacy_h264_gray_name_normalizes_to_gl(self):
+        cell = Cell(7, "quality", (1920, 1440), "h264-gray", "quality", 8.0)
+        self.assertEqual(cell.transport, "h264-gl")
+        self.assertTrue(cell.grayscale)
 
     def test_cell_dict_round_trip(self):
         cell = corner_session.quality_cells()[5]
@@ -155,6 +160,9 @@ class SidecarTests(unittest.TestCase):
         del sidecar["transport"]
         self.assertTrue(corner_session.validate_sidecar(sidecar))
         sidecar = self.build()
+        sidecar["transport"] = "h264-gray"  # legacy session sidecar
+        self.assertEqual(corner_session.validate_sidecar(sidecar), [])
+        sidecar = self.build()
         sidecar["connection_attempts"] = 0
         self.assertTrue(any("connection_attempts" in e
                             for e in corner_session.validate_sidecar(sidecar)))
@@ -178,6 +186,21 @@ class SessionStateTests(unittest.TestCase):
             reloaded = corner_session.load_session(directory)
             pending = corner_session.pending_cells(reloaded, cells)
             self.assertEqual([c.sequence for c in pending], [2, 3, 4])
+
+    def test_load_session_normalizes_legacy_gl_cell(self):
+        cells = corner_session.smoke_test_cells()
+        session = corner_session.new_session("smoke-test", "galaxy", "2", cells)
+        session["cells"][2]["transport"] = "h264-gray"
+        session["cells"][2]["key"] = session["cells"][2]["key"].replace(
+            "h264-gl", "h264-gray")
+        with tempfile.TemporaryDirectory() as directory:
+            corner_session.write_session(directory, session)
+            loaded = corner_session.load_session(directory)
+            self.assertEqual(loaded["cells"][2]["transport"], "h264-gl")
+            self.assertEqual(
+                [c.sequence for c in corner_session.pending_cells(loaded, cells)],
+                [1, 2, 3, 4],
+            )
 
     def test_load_session_rejects_foreign_folder(self):
         with tempfile.TemporaryDirectory() as directory:

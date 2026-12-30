@@ -592,7 +592,8 @@ def record(args):
     camera = _select_camera(cameras, args.camera_id)
     supported = normalize_resolutions(camera.get("supportedResolutions", []))
     requested = _requested_resolution(args.res, supported)
-    # Colour recording; GL grayscale recording is future work.
+    # Colour recording. CommandHub has mono/gl grayscale modes;
+    # phone_record does not request them yet.
     stream_url = _h264_url(
         hub_url, camera["id"], requested[0], requested[1], fps, bitrate,
     )

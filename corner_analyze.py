@@ -2,7 +2,7 @@
 
 Standard image-quality metrics, no detection. For each resolution the raw
 reference frames are averaged into a clean reference image; raw drift frames
-against that mean give the noise floor. Every H.264 cell (colour/gray x
+against that mean give the noise floor. Every H.264 cell (colour/GL-gray x
 bitrate) is compared against the same reference: PSNR on the Y plane and
 mean absolute Y error inside an edge mask built from the reference.
 Signed mean offset and offset-corrected PSNR are reported alongside, so a
@@ -11,7 +11,7 @@ verdict still uses plain PSNR. Actual bitrate comes from sidecar bytes.
 
 Verdict: minimum bitrate per resolution/transport where PSNR is within
 1 dB of the noise floor and edge MAE within 1.5x the noise floor, plus the
-derived bits/pixel/frame for colour and gray.
+derived bits/pixel/frame for colour and GL gray.
 """
 import argparse
 import json
@@ -26,6 +26,8 @@ try:
 except ImportError:  # pragma: no cover - zetoserver/Galaxy have cv2
     cv2 = None
 
+# Old sessions called the GL grayscale cell "h264-gray".
+LEGACY_TRANSPORT_ALIASES = {"h264-gray": "h264-gl"}
 SAMPLE_FRAMES = 25
 PSNR_TOLERANCE_DB = 1.0
 EDGE_TOLERANCE = 1.5
@@ -42,6 +44,8 @@ def load_cells(session_dir):
         if path.name == "session.json":
             continue
         cell = json.loads(path.read_text())
+        cell["transport"] = LEGACY_TRANSPORT_ALIASES.get(
+            cell.get("transport"), cell.get("transport"))
         cell["_sidecar"] = path.name
         cells.append(cell)
     cells.sort(key=lambda c: c["sequence"])
@@ -205,7 +209,7 @@ def verdict(results):
         w, h = parse_resolution(resolution)
         noise = data["noise_floor"]
         entry = {}
-        for transport in ("h264-colour", "h264-gray"):
+        for transport in ("h264-colour", "h264-gl"):
             rows = sorted(
                 (r for r in data["cells"] if r["transport"] == transport),
                 key=lambda r: r["bitrate_mbps"],
@@ -270,7 +274,7 @@ def print_table(results):
     print("\nVerdict (min bitrate within 1 dB PSNR / 1.5x edge MAE of noise floor):")
     for resolution, entry in results["verdict"].items():
         parts = []
-        for transport in ("h264-colour", "h264-gray"):
+        for transport in ("h264-colour", "h264-gl"):
             value = entry[transport]
             if value:
                 parts.append(
