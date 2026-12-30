@@ -217,6 +217,9 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
+# Per-machine VisionGraph defaults in the checkout (never commit)
+machine.json
+
 # Local camera recordings for video tests and benchmarks (never commit)
 videos/
 *.avi

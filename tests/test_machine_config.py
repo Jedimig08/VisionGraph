@@ -1,8 +1,23 @@
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 import machine_config
+
+
+def test_default_config_lives_in_visiongraph_directory():
+    # conftest monkeypatches CONFIG_PATH, so check a fresh interpreter.
+    result = subprocess.run(
+        [sys.executable, "-c", "import machine_config; print(machine_config.CONFIG_PATH)"],
+        cwd=Path(machine_config.__file__).resolve().parent,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert Path(result.stdout.strip()) == Path(machine_config.__file__).resolve().parent / "machine.json"
 
 
 def test_missing_file_returns_none(tmp_path):

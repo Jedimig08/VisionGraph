@@ -207,7 +207,7 @@ against raw (see update above).
   planned, tracked as goal_b30dda4ea2e4; TCL has no PyAV on arm32
   Termux, so H.264 decode there uses the ffmpeg path.
 - Shared machine config is done: marker area and camera_id live in
-  `~/.config/visiongraph/machine.json`, CLI flags override/update.
+  each checkout's local `machine.json`, CLI flags override/update.
 
 ## Open questions
 

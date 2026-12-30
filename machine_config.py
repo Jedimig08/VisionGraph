@@ -3,8 +3,9 @@
 The marker area is a physical property of the board: it does not change
 between runs, so passing ``--marker-area`` every time is busywork and a
 chance to type the wrong size.  It is saved once to
-``~/.config/visiongraph/machine.json`` and reused; an explicit
+``machine.json`` in the VisionGraph directory and reused; an explicit
 ``--marker-area`` flag always overrides the saved value and updates it.
+The file is local to each machine's checkout and is not committed.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import math
 import re
 from pathlib import Path
 
-CONFIG_PATH = Path.home() / ".config" / "visiongraph" / "machine.json"
+CONFIG_PATH = Path(__file__).resolve().parent / "machine.json"
 
 
 def _validate(width, height):
