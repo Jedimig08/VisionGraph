@@ -43,12 +43,8 @@ def fake_fixtures(
 class ModeSpecTests(unittest.TestCase):
     def test_mode_specs_carry_flags_and_kwargs(self):
         self.assertEqual(cases.DEFAULT_MODES, ("geometric",))
-        self.assertEqual(
-            cases.mode_spec("geometric").flags,
-            ("--roi-detection", "--geometric-detection"),
-        )
-        self.assertTrue(cases.mode_kwargs("geometric")["geometric_detection"])
-        self.assertFalse(cases.mode_kwargs("previous")["roi_detection"])
+        self.assertEqual(cases.mode_spec("geometric").flags, ())
+        self.assertTrue(cases.mode_kwargs("geometric")["sentinel_enabled"])
         self.assertEqual(
             cases.MODES,
             tuple(
@@ -78,9 +74,7 @@ class ModeSpecTests(unittest.TestCase):
     def test_rotation(self):
         specs = tuple(cases.mode_spec(name) for name in cases.ALL_MODES)
         names = [spec.name for spec in cases.rotated_mode_specs(1, specs)]
-        self.assertEqual(names, ["geometric", "previous"])
-        names = [spec.name for spec in cases.rotated_mode_specs(2, specs)]
-        self.assertEqual(names, list(cases.ALL_MODES))
+        self.assertEqual(names, ["geometric"])
         names = [spec.name for spec in cases.rotated_mode_specs(1)]
         self.assertEqual(names, ["geometric"])
 
@@ -154,16 +148,16 @@ class DiscoveryTests(unittest.TestCase):
         result = cases.discover_video_cases(
             [Path("videos/clip.mp4")],
             policy=cases.POLICY_ADVERTISED,
-            modes=("geometric", "previous"),
+            modes=("geometric", "geometric-no-sentinel"),
             fit="pad",
         )
         self.assertEqual(
             [(case.target, case.mode) for case in result.cases],
             [
                 ("640x480", "geometric"),
-                ("640x480", "previous"),
+                ("640x480", "geometric-no-sentinel"),
                 ("960x720", "geometric"),
-                ("960x720", "previous"),
+                ("960x720", "geometric-no-sentinel"),
             ],
         )
         self.assertTrue(all(case.replay is None for case in result.cases))

@@ -37,41 +37,29 @@ class ModeSpec:
 
     name: str
     flags: tuple = ()
-    roi_detection: bool = False
-    geometric_detection: bool = False
     sentinel_enabled: bool = True
 
     def pipeline_kwargs(self):
         return {
-            "roi_detection": self.roi_detection,
-            "geometric_detection": self.geometric_detection,
             "sentinel_enabled": self.sentinel_enabled,
         }
 
 
 MODE_SPECS = (
-    ModeSpec("previous"),
-    ModeSpec(
-        "geometric",
-        ("--roi-detection", "--geometric-detection"),
-        roi_detection=True,
-        geometric_detection=True,
-    ),
+    ModeSpec("geometric"),
     # Geometric with no sentinel: assumes the board/phone never moves
     # after calibration, so only the carriage is ever tracked.
     ModeSpec(
         "geometric-no-sentinel",
-        ("--roi-detection", "--geometric-detection", "--no-sentinel"),
-        roi_detection=True,
-        geometric_detection=True,
+        ("--no-sentinel",),
         sentinel_enabled=False,
     ),
 )
 
-# Geometric is the default run. --mode all runs the three baseline modes.
+# Geometric is the default run. --mode all runs the baseline mode.
 # Opt-in modes (geometric-no-sentinel) are selectable by name only.
 DEFAULT_MODES = ("geometric",)
-ALL_MODES = ("previous", "geometric")
+ALL_MODES = ("geometric",)
 # Legacy (name, flags) pairs for the default modes.
 MODES = tuple(
     (spec.name, spec.flags)

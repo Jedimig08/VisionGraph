@@ -189,8 +189,6 @@ class ProcessorTests(unittest.TestCase):
             camera_id="0",
             resolution=(640, 480),
             fps=2.0,
-            roi_detection=True,
-            geometric_detection=True,
             marker_size_ratio=2.0,
             debug_roi=True,
         )
@@ -201,8 +199,6 @@ class ProcessorTests(unittest.TestCase):
         ) as spawn:
             processor.request_start()
         command = spawn.call_args.args[0]
-        self.assertIn("--roi-detection", command)
-        self.assertIn("--geometric-detection", command)
         self.assertIn("--marker-size-ratio", command)
         self.assertIn("2", command)
         self.assertIn("--debug-roi", command)
@@ -292,22 +288,6 @@ class SharedWorkerTests(unittest.TestCase):
 
 
 class ModeValidationTests(unittest.TestCase):
-    def test_requires_roi_when_geometric_is_enabled(self):
-        class FailingParser:
-            def error(self, message):
-                raise ValueError(message)
-
-        with self.assertRaises(ValueError):
-            termux_web._validate_detection_modes(
-                FailingParser(),
-                SimpleNamespace(
-                    roi_detection=False,
-                    geometric_detection=True,
-                ),
-            )
-
-
-class DebugRouteTests(unittest.TestCase):
     def test_debug_snapshot_route_is_removed(self):
         client = termux_web.create_app(FakeProcessor()).test_client()
         self.assertEqual(client.get("/debug/snapshot.jpg").status_code, 404)

@@ -81,7 +81,7 @@ class VisionPipelineTests(unittest.TestCase):
 
 
     def test_bootstrap_step_builds_priors_from_geometric_candidates(self):
-        pipe = pipeline.VisionPipeline(600, 400, roi_detection=True)
+        pipe = pipeline.VisionPipeline(600, 400)
         frame = np.full((720, 1280, 3), 245, dtype=np.uint8)
         centers = {0:(120,100),1:(1160,100),3:(1160,620),2:(120,620),4:(640,360)}
         def draw(center, size=70):
@@ -94,9 +94,17 @@ class VisionPipelineTests(unittest.TestCase):
         for c in centers.values():
             draw(c)
         # Run a few times to satisfy tracker stability.
+        seed = np.asarray(
+            [[605, 325], [675, 325], [675, 395], [605, 395]], dtype=np.float64
+        )
         step = None
-        for i in range(4):
-            step = pipe.bootstrap_step(frame, now=i * 0.1)
+        with mock.patch.object(
+            pipe.detector, "_detect_aruco", return_value=([], None, 0)
+        ), mock.patch.object(
+            pipe.detector, "detect_seed_carriage", return_value=seed
+        ):
+            for i in range(4):
+                step = pipe.bootstrap_step(frame, now=i * 0.1)
         self.assertIsNotNone(step)
         self.assertTrue(step.result.calibrated)
         self.assertEqual(pipe.roi_debug["mode"], "bootstrap")
@@ -109,7 +117,7 @@ class VisionPipelineTests(unittest.TestCase):
 
     def test_finish_bootstrap_seeds_carriage_from_corner_priors(self):
         pipe = pipeline.VisionPipeline(
-            600, 400, roi_detection=True
+            600, 400
         )
 
         def square(center):
@@ -125,7 +133,7 @@ class VisionPipelineTests(unittest.TestCase):
             3: square((1100, 700)),
             2: square((100, 700)),
         }
-
+        pipe.carriage_seed = square((600, 400))
         priors = pipe.finish_bootstrap()
 
         self.assertEqual(set(priors), {0, 1, 2, 3, 4})
@@ -135,7 +143,7 @@ class VisionPipelineTests(unittest.TestCase):
 
     def test_geometric_bootstrap_waits_for_aruco_carriage_seed(self):
         pipe = pipeline.VisionPipeline(
-            600, 400, roi_detection=True, geometric_detection=True
+            600, 400
         )
         result = mock.Mock()
         result.calibrated = True
@@ -163,7 +171,7 @@ class VisionPipelineTests(unittest.TestCase):
         self.assertIsNone(pipe.finish_bootstrap())
 
     def test_bootstrap_falls_back_to_aruco_when_geometry_finds_nothing(self):
-        pipe = pipeline.VisionPipeline(600, 400, roi_detection=True)
+        pipe = pipeline.VisionPipeline(600, 400)
         frame = np.zeros((80, 100, 3), dtype=np.uint8)
         aruco_corners = [
             np.asarray([[0, 0], [10, 0], [10, 10], [0, 10]], dtype=np.float64),
@@ -189,7 +197,7 @@ class VisionPipelineTests(unittest.TestCase):
 
     def test_geometric_bootstrap_seeds_carriage_from_aruco(self):
         pipe = pipeline.VisionPipeline(
-            600, 400, roi_detection=True, geometric_detection=True
+            600, 400
         )
         carriage_seed = np.asarray(
             [[30, 20], [60, 20], [60, 50], [30, 50]], dtype=np.float64
@@ -239,7 +247,7 @@ class VisionPipelineTests(unittest.TestCase):
             cv2.fillConvexPoly(frame, inner.astype(np.int32), (235, 235, 235))
             truth[marker_id] = outer.astype(np.float64)
         pipe = pipeline.VisionPipeline(
-            600, 400, roi_detection=True, geometric_detection=True
+            600, 400
         )
         pipe.priors = {mid: pts.copy() for mid, pts in truth.items()}
         pipe.tracker.calibration_sources = {
@@ -277,18 +285,14 @@ class VisionPipelineTests(unittest.TestCase):
         pipe = pipeline.VisionPipeline(
             600,
             400,
-            roi_detection=True,
-            geometric_detection=True,
             marker_size_ratio=2.0,
         )
 
-        self.assertTrue(pipe.detector.roi_config.enabled)
-        self.assertTrue(pipe.detector.roi_config.geometric_detection)
         self.assertEqual(pipe.detector.roi_config.marker_size_ratio, 2.0)
 
     def test_step_without_priors_does_not_scan_the_full_frame(self):
         pipe = pipeline.VisionPipeline(
-            600, 400, roi_detection=True, geometric_detection=True
+            600, 400
         )
         frame = np.zeros((60, 80, 3), dtype=np.uint8)
 
@@ -326,7 +330,7 @@ class VisionPipelineTests(unittest.TestCase):
 
     def test_geometric_bootstrap_uses_aruco_corners_when_refinement_fails(self):
         pipe = pipeline.VisionPipeline(
-            600, 400, roi_detection=True, geometric_detection=True
+            600, 400
         )
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
         corners = np.asarray(
@@ -358,7 +362,7 @@ class VisionPipelineTests(unittest.TestCase):
 
     def test_stale_roi_priors_expire_after_repeated_misses(self):
         pipe = pipeline.VisionPipeline(
-            600, 400, roi_detection=True, geometric_detection=True
+            600, 400
         )
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         priors = {

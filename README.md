@@ -87,30 +87,25 @@ and is spawned by `termux_web.py`; see `termux/README.md`.
 `--debug-frames PATH` additionally writes an annotated JPEG locally (`--debug-width`
 to downscale, default 640). It is off by default; the phone viewer is text-only.
 
-There are two detection modes:
-
-- Default: previous full-frame detection, unchanged.
-- `--roi-detection --geometric-detection`: ArUco confirms the middle marker (ID
-  `4`) during bootstrap and its corners seed the carriage ROI. The four corners
-  are found geometrically, then all live detection is geometric inside the ROI
-  boxes. Corner candidates must have a dark border and a light inner square and
-  share a similar size within `--marker-size-ratio` (default `1.8`). The
-  carriage is exempt from that size check and is not re-decoded with ArUco live.
+Detection runs in geometric ROI mode: ArUco confirms the middle marker (ID `4`)
+during bootstrap and its corners seed the carriage ROI. The four corners are
+found geometrically, then all live detection is geometric inside the ROI boxes.
+Corner candidates must have a dark border and a light inner square and share a
+similar size within `--marker-size-ratio` (default `1.8`). The carriage is
+exempt from that size check and is not re-decoded with ArUco live.
 
 Example, added to any `visiongraph.py` command:
 
 ```
---roi-detection --geometric-detection --debug-roi
+--debug-roi
 ```
 
-ROI mode does one full-frame bootstrap before tracking, then never scans the
-full frame again. Geometric mode waits for ArUco to confirm the middle marker
-and seeds the carriage ROI from it. If bootstrap cannot calibrate within 15
-seconds it exits with an error. `--debug-roi` draws candidates, ArUco carriage
-seed, black/white confirmation, size rejects, ROI boxes, and refined corners on
-the debug JPEG and render window.
-On the phone, set `ROI_DETECTION=1`, `GEOMETRIC_DETECTION=1`,
-`MARKER_SIZE_RATIO=1.8`, and `ROI_DEBUG=1` in
+Bootstrap runs once before tracking, then never scans the full frame again. It
+waits for ArUco to confirm the middle marker and seeds the carriage ROI from
+it. If bootstrap cannot calibrate within 15 seconds it exits with an error.
+`--debug-roi` draws candidates, ArUco carriage seed, black/white confirmation,
+size rejects, ROI boxes, and refined corners on the debug JPEG and render window.
+On the phone, set `MARKER_SIZE_RATIO=1.8` and `ROI_DEBUG=1` in
 `~/.config/visiongraph/termux_service.conf`. Set `SOURCE=mjpeg` there to use
 the MJPEG fallback instead of H.264.
 
@@ -139,7 +134,7 @@ orange. A carriage pose outside either area is flagged on screen.
 live CommandHub H.264 stream (`--source mjpeg` selects the MJPEG fallback). It
 requires an explicit camera and marker area, discovers every advertised
 >=640x480 resolution for that camera at runtime, and tests all three detection
-modes (`previous`, `geometric`) at 30 FPS. Each run is
+geometric mode at 30 FPS. Each run is
 timed for exactly 10 seconds after calibration.
 
 ```

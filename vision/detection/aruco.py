@@ -155,26 +155,24 @@ class ArucoMarkerDetector:
         roi_config = getattr(self, "roi_config", RoiConfig())
         self.last_roi_debug = None
         self.last_carriage_gray = None
-        if roi_config.enabled:
-            if not priors:
-                self.last_roi_debug = {
-                    "mode": "geometric-roi",
-                    "status": "ROI waiting for priors",
-                    "priors": {},
-                    "boxes": {},
-                    "refinements": {},
-                    "confirmations": {},
-                    "size_ok": {},
-                    "candidates": [],
-                }
-                return [], None, 0
-            detections, missing = self._detect_with_priors(
-                frame, priors, roi_config, corner_ids=corner_ids
-            )
-            ids = np.asarray(sorted(detections), dtype=np.int32).reshape(-1, 1)
-            corners = [detections[int(marker_id)] for marker_id in ids.reshape(-1)]
-            return corners, ids if ids.size else None, len(missing)
-        return self._detect_aruco(frame)
+        if not priors:
+            self.last_roi_debug = {
+                "mode": "geometric-roi",
+                "status": "ROI waiting for priors",
+                "priors": {},
+                "boxes": {},
+                "refinements": {},
+                "confirmations": {},
+                "size_ok": {},
+                "candidates": [],
+            }
+            return [], None, 0
+        detections, missing = self._detect_with_priors(
+            frame, priors, roi_config, corner_ids=corner_ids
+        )
+        ids = np.asarray(sorted(detections), dtype=np.int32).reshape(-1, 1)
+        corners = [detections[int(marker_id)] for marker_id in ids.reshape(-1)]
+        return corners, ids if ids.size else None, len(missing)
 
     def _detect_with_priors(self, frame, priors, roi_config=None, corner_ids=None):
         roi_config = self.roi_config if roi_config is None else roi_config
@@ -284,7 +282,7 @@ class ArucoMarkerDetector:
             if not refinement["success"]:
                 missing.append(marker_id)
                 continue
-            if marker_id == 4 and roi_config.geometric_detection:
+            if marker_id == 4:
                 debug["confirmations"][marker_id] = {
                     "confirmed": True,
                     "reason": "ArUco carriage seed",

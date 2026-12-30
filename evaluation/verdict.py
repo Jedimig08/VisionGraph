@@ -66,22 +66,18 @@ def verdict_reasons(observation, mode, min_coverage, measure_seconds):
     if observation.calibrated_frames and not observation.last_confirmed:
         reasons.append("calibration was not confirmed by the end of the clip")
 
-    if mode == "previous":
-        if observation.aruco_full_calls <= 0:
-            reasons.append("previous mode did not use live full-frame ArUco")
-    else:
-        if "geometric-roi" not in observation.modes_seen:
-            reasons.append("geometric mode did not report geometric-roi mode")
-        if observation.full_scan_calls != 0:
-            reasons.append(
-                f"full-frame scan happened {observation.full_scan_calls} time(s) "
-                "after bootstrap"
-            )
-        if observation.aruco_calls != 0:
-            reasons.append(
-                f"ArUco was called {observation.aruco_calls} time(s) during live "
-                "geometric tracking"
-            )
+    if "geometric-roi" not in observation.modes_seen:
+        reasons.append("geometric mode did not report geometric-roi mode")
+    if observation.full_scan_calls != 0:
+        reasons.append(
+            f"full-frame scan happened {observation.full_scan_calls} time(s) "
+            "after bootstrap"
+        )
+    if observation.aruco_calls != 0:
+        reasons.append(
+            f"ArUco was called {observation.aruco_calls} time(s) during live "
+            "geometric tracking"
+        )
     return reasons
 
 

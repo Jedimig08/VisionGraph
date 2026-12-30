@@ -72,12 +72,12 @@ class CommandBuilderTests(unittest.TestCase):
         command = remote_run.build_remote_run_command(
             args,
             "detection",
-            ["--res", "640x480", "--mode", "previous", "geometric"],
+            ["--res", "640x480", "--mode", "geometric"],
         )
         self.assertEqual(
             command,
             "cd $HOME/VisionGraph && .venv/bin/python "
-            "evaluate.py --res 640x480 --mode previous geometric",
+            "evaluate.py --res 640x480 --mode geometric",
         )
 
     def test_detection_remote_command_defaults_to_merged_pass(self):

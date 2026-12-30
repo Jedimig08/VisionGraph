@@ -26,11 +26,6 @@ HUB_URL = "http://127.0.0.1:8080"
 empty_pose = snapshot.empty_pose
 
 
-def _validate_detection_modes(parser, args):
-    if not args.roi_detection and args.geometric_detection:
-        parser.error("--roi-detection is required for ROI detection modes")
-
-
 class VisionProcessor:
     def __init__(
         self,
@@ -41,8 +36,6 @@ class VisionProcessor:
         resolution=None,
         state_path=None,
         source="h264",
-        roi_detection=False,
-        geometric_detection=False,
         no_sentinel=False,
         bitrate=None,
         marker_size_ratio=1.8,
@@ -57,8 +50,6 @@ class VisionProcessor:
         if source not in ("h264", "mjpeg"):
             raise ValueError(f"unsupported source {source!r}")
         self.source = source
-        self.roi_detection = bool(roi_detection)
-        self.geometric_detection = bool(geometric_detection)
         self.no_sentinel = bool(no_sentinel)
         self.bitrate = int(bitrate) if bitrate else None
         self.marker_size_ratio = float(marker_size_ratio)
@@ -118,8 +109,6 @@ class VisionProcessor:
             "resolution": list(self.resolution) if self.resolution else None,
             "fps": self.fps,
             "area": [self.area_width, self.area_height],
-            "roi_detection": self.roi_detection,
-            "geometric_detection": self.geometric_detection,
             "marker_size_ratio": self.marker_size_ratio,
             "debug_roi": self.debug_roi,
             "cameras": self.camera_options(),
@@ -161,12 +150,8 @@ class VisionProcessor:
             "--output",
             str(self.state_path),
         ]
-        if self.roi_detection:
-            command += ["--roi-detection"]
-            if self.geometric_detection:
-                command += ["--geometric-detection"]
-            if self.no_sentinel:
-                command += ["--no-sentinel"]
+        if self.no_sentinel:
+            command += ["--no-sentinel"]
         if self.bitrate:
             command += ["--bitrate", str(self.bitrate)]
         command += ["--marker-size-ratio", f"{self.marker_size_ratio:g}"]
@@ -270,15 +255,12 @@ def main(argv=None):
         default="h264",
         help="live camera stream type (default h264)",
     )
-    parser.add_argument("--roi-detection", action="store_true")
-    parser.add_argument("--geometric-detection", action="store_true")
     parser.add_argument("--no-sentinel", action="store_true")
     parser.add_argument("--bitrate", type=int, default=None)
     parser.add_argument("--marker-size-ratio", type=float, default=1.8)
     parser.add_argument("--debug-roi", action="store_true")
     argv_config.add_arguments(parser)
     args = parser.parse_args(argv)
-    _validate_detection_modes(parser, args)
     discovery.use_static_url(HUB_URL)
     try:
         config = argv_config.resolve(sys.argv[1:] if argv is None else argv, args)
@@ -292,8 +274,6 @@ def main(argv=None):
         camera_id=config["camera_id"],
         resolution=config["resolution"],
         source=args.source,
-        roi_detection=args.roi_detection,
-        geometric_detection=args.geometric_detection,
         no_sentinel=args.no_sentinel,
         bitrate=args.bitrate,
         marker_size_ratio=args.marker_size_ratio,

@@ -783,7 +783,6 @@ class PipelineStep:
         self._np = np
         self.pipeline = VisionPipeline(
             area["width"], area["height"],
-            roi_detection=True, geometric_detection=True,
             sentinel_enabled=True,
         )
         self.bootstrapped = False

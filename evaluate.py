@@ -185,7 +185,7 @@ def build_parser():
         choices=[*(spec.name for spec in eval_cases.MODE_SPECS), "all"],
         default=None,
         metavar="MODE",
-        help="detection mode(s) to evaluate (default geometric; all = previous, geometric)",
+        help="detection mode(s) to evaluate (default geometric)",
     )
     parser.add_argument(
         "--all-resolutions",
@@ -478,7 +478,7 @@ class RunState:
     def __init__(self, run):
         self.run = run
         self.video_mode = bool(run.video)
-        self.roi_mode = eval_cases.mode_spec(run.mode).roi_detection
+        self.roi_mode = True
         self.calibration_started = None
         self.measured_start = None
         self.measured_end = None

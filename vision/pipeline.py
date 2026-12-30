@@ -18,7 +18,7 @@ from vision.detection.geometric import (
     find_marker_squares,
     select_geometric_candidates,
 )
-from vision.roi import RoiConfig, _box_for_points, carriage_prior_from_corner_priors
+from vision.roi import RoiConfig, _box_for_points
 from vision.tracking.calibration import CALIBRATION_CORNER_IDS, output_size_for_area
 from vision.tracking.pose import PoseEstimator, PoseEstimatorConfig
 from vision.tracking.tracker import MarkerTracker
@@ -108,8 +108,6 @@ class VisionPipeline:
         area_width,
         area_height,
         calibration=None,
-        roi_detection=False,
-        geometric_detection=False,
         marker_size_ratio=1.8,
         sentinel_enabled=True,
     ):
@@ -118,19 +116,13 @@ class VisionPipeline:
         self.output_size = output_size_for_area(
             self.area_width, self.area_height
         )
-        roi_config = RoiConfig(
-            enabled=bool(roi_detection),
-            geometric_detection=bool(geometric_detection),
-            marker_size_ratio=marker_size_ratio,
-        )
+        roi_config = RoiConfig(marker_size_ratio=marker_size_ratio)
         self.detector = ArucoMarkerDetector(roi_config=roi_config)
         self.tracker = make_tracker(self.output_size, calibration)
         self.pose = make_pose_estimator(
             self.area_width, self.area_height, self.output_size
         )
         self.seq = 0
-        self.roi_detection = bool(roi_detection)
-        self.geometric_detection = bool(geometric_detection)
         self.marker_size_ratio = float(marker_size_ratio)
         # False = assume the board/phone never moves after calibration:
         # track the carriage only, never sentinel-check the corners.
@@ -162,34 +154,33 @@ class VisionPipeline:
                     np.asarray(corners, dtype=np.float64).reshape(4, 2).copy()
                 )
 
-        if self.geometric_detection:
-            seed = aruco_by_id.get(4)
+        seed = aruco_by_id.get(4)
+        if seed is not None:
+            self.carriage_seed = seed
+        elif self.carriage_seed is None:
+            # Fallback for detectors that only expose detect_seed_carriage.
+            seed = self.detector.detect_seed_carriage(frame)
             if seed is not None:
                 self.carriage_seed = seed
-            elif self.carriage_seed is None:
-                # Fallback for detectors that only expose detect_seed_carriage.
-                seed = self.detector.detect_seed_carriage(frame)
-                if seed is not None:
-                    self.carriage_seed = seed
-            if self.carriage_seed is not None:
-                seed_candidate = {
-                    "corners": self.carriage_seed.copy(),
-                    "center": self.carriage_seed.mean(axis=0),
-                    "area": abs(
-                        float(
-                            self.detector.cv2.contourArea(
-                                self.carriage_seed.astype(np.float32)
-                            )
+        if self.carriage_seed is not None:
+            seed_candidate = {
+                "corners": self.carriage_seed.copy(),
+                "center": self.carriage_seed.mean(axis=0),
+                "area": abs(
+                    float(
+                        self.detector.cv2.contourArea(
+                            self.carriage_seed.astype(np.float32)
                         )
-                    ),
-                    "compactness": 1.0,
-                    "confirmed": True,
-                    "reason": "ArUco carriage seed",
-                    "contrast": 0.0,
-                    "border_median": 0.0,
-                    "inner_median": 0.0,
-                    "source": "aruco",
-                }
+                    )
+                ),
+                "compactness": 1.0,
+                "confirmed": True,
+                "reason": "ArUco carriage seed",
+                "contrast": 0.0,
+                "border_median": 0.0,
+                "inner_median": 0.0,
+                "source": "aruco",
+            }
         candidates = find_marker_squares(frame)
         assigned, reference_area, rejected = select_geometric_candidates(
             candidates, frame.shape, self.marker_size_ratio
@@ -281,7 +272,7 @@ class VisionPipeline:
             source = candidate.get("source")
             success = refined or source == "aruco"
             reason = "" if refined else getattr(located, "reason", "")
-            if success and self.geometric_detection and marker_id == 4:
+            if success and marker_id == 4:
                 self.roi_debug["confirmations"][marker_id] = {
                     "confirmed": True,
                     "reason": "ArUco carriage seed",
@@ -345,7 +336,7 @@ class VisionPipeline:
         )
         estimate = self.pose.update(result, frame=frame, now=now)
         self.seq += 1
-        seed_ready = not self.geometric_detection or self.carriage_seed is not None
+        seed_ready = self.carriage_seed is not None
         if result.calibrated and seed_ready:
             priors = self._build_priors(result)
             if set(CALIBRATION_CORNER_IDS).issubset(priors):
@@ -362,19 +353,11 @@ class VisionPipeline:
         if self.bootstrap_priors:
             self.priors = dict(self.bootstrap_priors)
             status = "ROI priors ready"
-            if self.geometric_detection:
-                if self.carriage_seed is not None:
-                    self.priors[4] = self.carriage_seed.copy()
-                    status = "ROI priors ready; carriage confirmed by ArUco"
-                else:
-                    status = "ROI priors ready; waiting for ArUco carriage seed"
-            elif 4 not in self.priors:
-                seeded = carriage_prior_from_corner_priors(
-                    self.priors, self.detector.roi_config.carriage_box_px
-                )
-                if seeded is not None:
-                    self.priors[4] = seeded
-                    status = "ROI priors ready; carriage seeded geometrically"
+            if self.carriage_seed is not None:
+                self.priors[4] = self.carriage_seed.copy()
+                status = "ROI priors ready; carriage confirmed by ArUco"
+            else:
+                status = "ROI priors ready; waiting for ArUco carriage seed"
         if self.roi_debug is not None:
             self.roi_debug["status"] = status
         return self.priors
@@ -411,16 +394,14 @@ class VisionPipeline:
         checked_ids = None
         sentinel = None
         if (
-            self.geometric_detection
-            and not self.sentinel_enabled
+            not self.sentinel_enabled
             and self.priors
             and getattr(self.tracker, "calibration_sources", None)
         ):
             corner_ids = ()
             checked_ids = (4,)
         elif (
-            self.geometric_detection
-            and self.priors
+            self.priors
             and getattr(self.tracker, "calibration_sources", None)
         ):
             sentinel = SENTINEL_ORDER[
@@ -467,26 +448,25 @@ class VisionPipeline:
             and (ids is None or sentinel not in set(np.asarray(ids).reshape(-1).tolist()))
         ):
             self._full_check_remaining = 2
-        if self.roi_detection:
-            detector_debug = getattr(self.detector, "last_roi_debug", None)
-            if detector_debug is not None:
-                self.roi_debug = detector_debug
-            else:
-                self.roi_debug = {
-                    "mode": "roi",
-                    "status": "ROI waiting for priors",
-                    "candidates": [],
-                    "boxes": {},
-                    "refinements": {},
-                    "priors": {},
-                }
+        detector_debug = getattr(self.detector, "last_roi_debug", None)
+        if detector_debug is not None:
+            self.roi_debug = detector_debug
+        else:
+            self.roi_debug = {
+                "mode": "roi",
+                "status": "ROI waiting for priors",
+                "candidates": [],
+                "boxes": {},
+                "refinements": {},
+                "priors": {},
+            }
         update_kwargs = {"now": now}
         if checked_ids is not None:
             update_kwargs["checked_ids"] = checked_ids
         result = self.tracker.update(
             corners, ids, rejected_count, frame.shape, **update_kwargs
         )
-        if self.roi_detection and result.calibrated:
+        if getattr(result, "calibrated", False):
             fresh = self._build_priors(result) or {}
             if self.priors is None:
                 self.priors = fresh

@@ -82,6 +82,9 @@ class JsonSinkMainTests(unittest.TestCase):
                     visiongraph.sources, "H264WebSocketSource", FakeSource
                 ),
                 mock.patch.object(visiongraph.sources, "MjpegSource", FakeSource),
+                mock.patch.object(
+                    visiongraph, "_run_roi_bootstrap", return_value=True
+                ),
             ):
                 visiongraph.main(argv)
             return json.loads(output.read_text(encoding="utf-8"))
@@ -141,6 +144,9 @@ class JsonSinkMainTests(unittest.TestCase):
                     visiongraph.sources, "H264WebSocketSource", FakeSource
                 ),
                 mock.patch.object(visiongraph.sources, "MjpegSource", FakeSource),
+                mock.patch.object(
+                    visiongraph, "_run_roi_bootstrap", return_value=True
+                ),
             ):
                 visiongraph.main()
             self.assertTrue(output.exists())
@@ -191,6 +197,9 @@ class LiveSourceSelectionTests(unittest.TestCase):
                     "MjpegSource",
                     return_value=FakeSource("http://hub/stream/2"),
                 ) as mjpeg_source,
+                mock.patch.object(
+                    visiongraph, "_run_roi_bootstrap", return_value=True
+                ),
             ):
                 visiongraph.main(
                     argv + ["--sink", "json", "--output", str(output)]
@@ -289,20 +298,16 @@ class RoiBootstrapTests(unittest.TestCase):
     def test_debug_roi_flags_are_available(self):
         args = visiongraph.build_parser().parse_args(
             [
-                "--roi-detection",
-                "--geometric-detection",
                 "--marker-size-ratio",
                 "2.0",
                 "--debug-roi",
             ]
         )
 
-        self.assertTrue(args.roi_detection)
-        self.assertTrue(args.geometric_detection)
         self.assertEqual(args.marker_size_ratio, 2.0)
         self.assertTrue(args.debug_roi)
 
-    def test_mode_validation_requires_a_detector_with_roi(self):
+    def test_mode_validation_rejects_invalid_marker_size_ratio(self):
         class FailingParser:
             def error(self, message):
                 raise ValueError(message)
@@ -312,17 +317,6 @@ class RoiBootstrapTests(unittest.TestCase):
             visiongraph._validate_detection_modes(
                 parser,
                 SimpleNamespace(
-                    roi_detection=False,
-                    geometric_detection=True,
-                    marker_size_ratio=1.8,
-                ),
-            )
-        with self.assertRaises(ValueError):
-            visiongraph._validate_detection_modes(
-                parser,
-                SimpleNamespace(
-                    roi_detection=True,
-                    geometric_detection=True,
                     marker_size_ratio=0,
                 ),
             )
@@ -439,6 +433,9 @@ class VideoSourceMainTests(unittest.TestCase):
                     "step",
                     new=record_now,
                 ),
+                mock.patch.object(
+                    visiongraph, "_run_roi_bootstrap", return_value=True
+                ),
             ):
                 visiongraph.main(
                     [
@@ -490,6 +487,8 @@ class VideoSourceMainTests(unittest.TestCase):
                 visiongraph.pipeline.VisionPipeline,
                 "__init__",
                 new=record_init,
+            ), mock.patch.object(
+                visiongraph, "_run_roi_bootstrap", return_value=True
             ):
                 visiongraph.main(
                     [

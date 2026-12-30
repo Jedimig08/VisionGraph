@@ -8,8 +8,6 @@ import numpy as np
 
 @dataclass(frozen=True)
 class RoiConfig:
-    enabled: bool = False
-    geometric_detection: bool = False
     corner_box_px: int = 140
     carriage_box_px: int = 180
     search_radius_px: float = 3.0
@@ -28,8 +26,6 @@ class RoiConfig:
             or float(self.marker_size_ratio) <= 0
         ):
             raise ValueError("Marker size ratio must be positive and finite")
-        if bool(self.enabled):
-            object.__setattr__(self, "geometric_detection", True)
 
 
 

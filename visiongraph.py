@@ -62,8 +62,6 @@ def _validate_detection_modes(parser, args):
     ratio = float(args.marker_size_ratio)
     if not math.isfinite(ratio) or ratio <= 0:
         parser.error("--marker-size-ratio must be positive and finite")
-    if not args.roi_detection and args.geometric_detection:
-        parser.error("--roi-detection is required for ROI detection modes")
 
 
 def _validate_source_options(parser, args):
@@ -100,8 +98,6 @@ def build_parser():
         help="overlay ROI boxes and black-square candidates on the debug stream/window",
     )
     parser.add_argument("--hub-url", help="CommandHub base URL (skips mDNS)")
-    parser.add_argument("--roi-detection", action="store_true")
-    parser.add_argument("--geometric-detection", action="store_true")
     parser.add_argument(
         "--no-sentinel",
         action="store_true",
@@ -402,8 +398,6 @@ def main(argv=None):
     pipe = pipeline.VisionPipeline(
         marker_width,
         marker_height,
-        roi_detection=args.roi_detection,
-        geometric_detection=args.geometric_detection,
         marker_size_ratio=args.marker_size_ratio,
         sentinel_enabled=not args.no_sentinel,
     )
@@ -448,22 +442,21 @@ def main(argv=None):
         _warn_commandhub_stats(grayscale_mode)
 
     try:
-        if args.roi_detection:
-            bootstrapped = _run_roi_bootstrap(
-                args,
-                source,
-                pipe,
-                sink,
-                debug,
-                marker_area,
-                working_area,
-                stop,
-                on_first_frame=check_stats_once,
-            )
-            if bootstrapped is False:
-                raise SystemExit(1)
-            if bootstrapped == "stopped":
-                return
+        bootstrapped = _run_roi_bootstrap(
+            args,
+            source,
+            pipe,
+            sink,
+            debug,
+            marker_area,
+            working_area,
+            stop,
+            on_first_frame=check_stats_once,
+        )
+        if bootstrapped is False:
+            raise SystemExit(1)
+        if bootstrapped == "stopped":
+            return
         while not stop["requested"]:
             frame = source.read()
             if frame is None:

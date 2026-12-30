@@ -23,7 +23,7 @@ class FakeClock:
         self.now += seconds
 
 
-def make_run(mode="previous", resolution="640x480", fps=30):
+def make_run(mode="geometric", resolution="640x480", fps=30):
     flags = dict(benchmark.MODES)[mode]
     return benchmark.RunSpec(mode, resolution, fps, flags)
 
@@ -200,19 +200,14 @@ class ArgvMappingTests(unittest.TestCase):
             make_run(mode), "2", (210.0, 297.0), "/tmp/state.json"
         )
 
-    def test_previous_has_no_roi_flags(self):
-        argv = self.argv("previous")
+    def test_geometric_has_no_mode_flags(self):
+        argv = self.argv("geometric")
         self.assertNotIn("--roi-detection", argv)
         self.assertNotIn("--geometric-detection", argv)
         self.assertNotIn("--debug-frames", argv)
 
-    def test_geometric_flags(self):
-        argv = self.argv("geometric")
-        self.assertIn("--roi-detection", argv)
-        self.assertIn("--geometric-detection", argv)
-
     def test_required_values_are_passed(self):
-        argv = self.argv("previous")
+        argv = self.argv("geometric")
         self.assertEqual(argv[argv.index("--sink") + 1], "json")
         self.assertEqual(argv[argv.index("--output") + 1], "/tmp/state.json")
         self.assertEqual(argv[argv.index("--camera-id") + 1], "2")
@@ -224,7 +219,7 @@ class ArgvMappingTests(unittest.TestCase):
 
     def test_mjpeg_source_omits_bitrate(self):
         argv = benchmark.build_argv(
-            make_run("previous"),
+            make_run("geometric"),
             "2",
             (210.0, 297.0),
             "/tmp/state.json",
@@ -235,7 +230,7 @@ class ArgvMappingTests(unittest.TestCase):
 
     def test_h264_source_forwards_custom_bitrate(self):
         argv = benchmark.build_argv(
-            make_run("previous"),
+            make_run("geometric"),
             "2",
             (210.0, 297.0),
             "/tmp/state.json",
@@ -257,10 +252,8 @@ class MatrixTests(unittest.TestCase):
         runs = benchmark.build_run_matrix(
             ["640x480", "800x600"], modes=benchmark.MODES
         )
-        self.assertEqual(runs[0].mode, "previous")
+        self.assertEqual(runs[0].mode, "geometric")
         self.assertEqual(runs[1].mode, "geometric")
-        self.assertEqual(runs[2].mode, "geometric")
-        self.assertEqual(runs[3].mode, "previous")
 
 
 class CalibrationStartTests(unittest.TestCase):
@@ -269,29 +262,6 @@ class CalibrationStartTests(unittest.TestCase):
         self.recorder = benchmark.Recorder(
             "2", measure_seconds=10, calibration_timeout=60, clock=self.clock
         )
-
-    def test_previous_starts_on_first_calibrated_step(self):
-        self.recorder.reset(make_run("previous"))
-        not_calibrated = lambda: SimpleNamespace(  # noqa: E731
-            result=SimpleNamespace(calibrated=False)
-        )
-        calibrated = lambda: SimpleNamespace(  # noqa: E731
-            result=SimpleNamespace(calibrated=True)
-        )
-        self.recorder.step_call(not_calibrated)
-        self.assertFalse(self.recorder.state.measuring)
-        self.clock.advance(2.0)
-        self.recorder.step_call(calibrated)
-        self.assertTrue(self.recorder.state.measuring)
-        self.assertEqual(self.recorder.state.measured_start, 2.0)
-        self.assertEqual(len(self.recorder.state.step_ms), 1)
-
-    def test_previous_does_not_start_while_uncalibrated(self):
-        self.recorder.reset(make_run("previous"))
-        self.recorder.step_call(
-            lambda: SimpleNamespace(result=SimpleNamespace(calibrated=False))
-        )
-        self.assertFalse(self.recorder.state.measuring)
 
     def test_roi_starts_after_finish_bootstrap_with_priors(self):
         self.recorder.reset(make_run("geometric"))
@@ -315,14 +285,14 @@ class DeadlineTests(unittest.TestCase):
         )
 
     def test_frames_pass_before_deadline(self):
-        self.recorder.reset(make_run("previous"))
+        self.recorder.reset(make_run("geometric"))
         self.recorder.state.begin(0.0)
         self.clock.advance(9.9)
         self.assertEqual(self.recorder.read_call(lambda: "frame"), "frame")
         self.assertFalse(self.recorder.state.stopped)
 
     def test_read_returns_none_at_deadline(self):
-        self.recorder.reset(make_run("previous"))
+        self.recorder.reset(make_run("geometric"))
         self.recorder.state.begin(0.0)
         self.clock.advance(10.0)
         self.assertIsNone(self.recorder.read_call(lambda: "frame"))
@@ -331,7 +301,7 @@ class DeadlineTests(unittest.TestCase):
         self.assertEqual(self.recorder.state.measured_end, 10.0)
 
     def test_calibration_timeout_stops_the_run(self):
-        self.recorder.reset(make_run("previous"))
+        self.recorder.reset(make_run("geometric"))
         self.clock.advance(60.0)
         self.assertIsNone(self.recorder.read_call(lambda: "frame"))
         self.assertEqual(self.recorder.state.stop_reason, "calibration timeout")
@@ -342,7 +312,7 @@ class ArUcoAttributionTests(unittest.TestCase):
     def test_aruco_calls_are_counted_on_the_current_step(self):
         clock = FakeClock()
         recorder = benchmark.Recorder("2", clock=clock)
-        recorder.reset(make_run("previous"))
+        recorder.reset(make_run("geometric"))
         state = recorder.state
         state.begin(0.0)
         state.in_step = True
@@ -364,7 +334,7 @@ class FinalizeTests(unittest.TestCase):
 
     def test_pass_row_contains_metrics(self):
         clock, recorder = self.make_recorder()
-        run = make_run("previous")
+        run = make_run("geometric")
         state = recorder.reset(run)
         state.begin(0.0)
         state.record_step(0.0, 0.010)
@@ -383,7 +353,7 @@ class FinalizeTests(unittest.TestCase):
 
     def test_fail_when_calibration_never_completes(self):
         _, recorder = self.make_recorder()
-        run = make_run("previous")
+        run = make_run("geometric")
         recorder.reset(run)
         row = recorder.finalize(run)
         self.assertEqual(row["status"], "FAIL")
@@ -398,7 +368,7 @@ class CsvTests(unittest.TestCase):
             writer.write(
                 {
                     "status": "PASS",
-                    "mode": "previous",
+                    "mode": "geometric",
                     "camera_id": "2",
                     "resolution": "640x480",
                     "fps_target": 30,
@@ -412,7 +382,7 @@ class CsvTests(unittest.TestCase):
                 self.assertEqual(reader.fieldnames, list(benchmark.CSV_FIELDS))
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["status"], "PASS")
-            self.assertEqual(rows[0]["mode"], "previous")
+            self.assertEqual(rows[0]["mode"], "geometric")
             self.assertEqual(rows[0]["camera_id"], "2")
 
 
@@ -460,7 +430,7 @@ class RunMatrixTests(unittest.TestCase):
             "2", measure_seconds=10, calibration_timeout=60, clock=clock
         )
         runs = [
-            make_run("previous"),
+            make_run("geometric"),
             make_run("geometric"),
         ]
         calls = []
@@ -468,7 +438,7 @@ class RunMatrixTests(unittest.TestCase):
         def fake_main(argv):
             calls.append(argv)
             state = recorder.state
-            if state.run.mode == "previous":
+            if len(calls) == 1:
                 raise SystemExit(1)
             state.begin(0.0)
             state.record_step(0.0, 0.010)
@@ -515,7 +485,7 @@ class RunMatrixTests(unittest.TestCase):
         recorder = benchmark.Recorder(
             "2", measure_seconds=10, calibration_timeout=60, clock=clock
         )
-        run = make_run("previous")
+        run = make_run("geometric")
         calls = []
 
         def fake_main(argv):
@@ -667,10 +637,10 @@ class VideoMatrixTests(unittest.TestCase):
 
     def test_build_argv_video_mode(self):
         run = benchmark.RunSpec(
-            "previous",
+            "geometric",
             "640x480",
             15.0,
-            dict(benchmark.MODES)["previous"],
+            dict(benchmark.MODES)["geometric"],
             video="/tmp/clip.avi",
             video_fps=15.0,
             source_resolution="1280x720",
@@ -701,7 +671,7 @@ class VideoRecorderTests(unittest.TestCase):
         )
         return clock, recorder
 
-    def video_run(self, mode="previous"):
+    def video_run(self, mode="geometric"):
         return benchmark.RunSpec(
             mode,
             "640x480",
