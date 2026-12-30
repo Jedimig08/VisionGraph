@@ -69,19 +69,6 @@ def verdict_reasons(observation, mode, min_coverage, measure_seconds):
     if mode == "previous":
         if observation.aruco_full_calls <= 0:
             reasons.append("previous mode did not use live full-frame ArUco")
-    elif mode == "previous-with-ROI":
-        if "previous-roi" not in observation.modes_seen:
-            reasons.append("previous-with-ROI did not report previous-roi mode")
-        if observation.full_scan_calls != 0:
-            reasons.append(
-                f"full-frame scan happened {observation.full_scan_calls} time(s) "
-                "after bootstrap"
-            )
-        if observation.aruco_full_calls != 0:
-            reasons.append(
-                f"full-frame ArUco happened {observation.aruco_full_calls} time(s) "
-                "after bootstrap"
-            )
     else:
         if "geometric-roi" not in observation.modes_seen:
             reasons.append("geometric mode did not report geometric-roi mode")

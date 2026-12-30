@@ -78,8 +78,8 @@ class ModeSpecTests(unittest.TestCase):
     def test_rotation(self):
         specs = tuple(cases.mode_spec(name) for name in cases.ALL_MODES)
         names = [spec.name for spec in cases.rotated_mode_specs(1, specs)]
-        self.assertEqual(names, ["previous-with-ROI", "geometric", "previous"])
-        names = [spec.name for spec in cases.rotated_mode_specs(3, specs)]
+        self.assertEqual(names, ["geometric", "previous"])
+        names = [spec.name for spec in cases.rotated_mode_specs(2, specs)]
         self.assertEqual(names, list(cases.ALL_MODES))
         names = [spec.name for spec in cases.rotated_mode_specs(1)]
         self.assertEqual(names, ["geometric"])

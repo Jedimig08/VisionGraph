@@ -17,7 +17,6 @@ load_config() {
     PORT=5000
     SOURCE=h264
     ROI_DETECTION=0
-    PREVIOUS_WITH_ROI=0
     GEOMETRIC_DETECTION=0
     MARKER_SIZE_RATIO=1.8
     ROI_DEBUG=0
@@ -60,9 +59,6 @@ start_viewer() {
     extra_args="--camera-id $CAMERA_ID --res $RES --fps $FPS --source ${SOURCE:-h264}"
     if [ "${ROI_DETECTION:-0}" != "0" ]; then
         extra_args="$extra_args --roi-detection"
-        if [ "${PREVIOUS_WITH_ROI:-0}" != "0" ]; then
-            extra_args="$extra_args --previous-with-roi"
-        fi
         if [ "${GEOMETRIC_DETECTION:-0}" != "0" ]; then
             extra_args="$extra_args --geometric-detection"
         fi

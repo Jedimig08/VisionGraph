@@ -38,14 +38,12 @@ class ModeSpec:
     name: str
     flags: tuple = ()
     roi_detection: bool = False
-    previous_with_roi: bool = False
     geometric_detection: bool = False
     sentinel_enabled: bool = True
 
     def pipeline_kwargs(self):
         return {
             "roi_detection": self.roi_detection,
-            "previous_with_roi": self.previous_with_roi,
             "geometric_detection": self.geometric_detection,
             "sentinel_enabled": self.sentinel_enabled,
         }
@@ -53,12 +51,6 @@ class ModeSpec:
 
 MODE_SPECS = (
     ModeSpec("previous"),
-    ModeSpec(
-        "previous-with-ROI",
-        ("--roi-detection", "--previous-with-roi"),
-        roi_detection=True,
-        previous_with_roi=True,
-    ),
     ModeSpec(
         "geometric",
         ("--roi-detection", "--geometric-detection"),
@@ -79,7 +71,7 @@ MODE_SPECS = (
 # Geometric is the default run. --mode all runs the three baseline modes.
 # Opt-in modes (geometric-no-sentinel) are selectable by name only.
 DEFAULT_MODES = ("geometric",)
-ALL_MODES = ("previous", "previous-with-ROI", "geometric")
+ALL_MODES = ("previous", "geometric")
 # Legacy (name, flags) pairs for the default modes.
 MODES = tuple(
     (spec.name, spec.flags)

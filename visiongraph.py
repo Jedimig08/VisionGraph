@@ -62,14 +62,8 @@ def _validate_detection_modes(parser, args):
     ratio = float(args.marker_size_ratio)
     if not math.isfinite(ratio) or ratio <= 0:
         parser.error("--marker-size-ratio must be positive and finite")
-    if not args.roi_detection and (
-        args.previous_with_roi or args.geometric_detection
-    ):
+    if not args.roi_detection and args.geometric_detection:
         parser.error("--roi-detection is required for ROI detection modes")
-    if args.roi_detection and args.previous_with_roi == args.geometric_detection:
-        parser.error(
-            "--roi-detection requires exactly one of --previous-with-roi or --geometric-detection"
-        )
 
 
 def _validate_source_options(parser, args):
@@ -107,7 +101,6 @@ def build_parser():
     )
     parser.add_argument("--hub-url", help="CommandHub base URL (skips mDNS)")
     parser.add_argument("--roi-detection", action="store_true")
-    parser.add_argument("--previous-with-roi", action="store_true")
     parser.add_argument("--geometric-detection", action="store_true")
     parser.add_argument(
         "--no-sentinel",
@@ -410,7 +403,6 @@ def main(argv=None):
         marker_width,
         marker_height,
         roi_detection=args.roi_detection,
-        previous_with_roi=args.previous_with_roi,
         geometric_detection=args.geometric_detection,
         marker_size_ratio=args.marker_size_ratio,
         sentinel_enabled=not args.no_sentinel,

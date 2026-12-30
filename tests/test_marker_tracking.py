@@ -991,121 +991,10 @@ class GeometricDetectionTests(unittest.TestCase):
         self.assertEqual(missed_corners, [])
         self.assertIsNone(missed_ids)
 
-    def test_previous_with_roi_detects_inside_crop_and_maps_coordinates(self):
-        frame = np.zeros((100, 100, 3), dtype=np.uint8)
-        config = roi.RoiConfig(
-            enabled=True,
-            previous_with_roi=True,
-            carriage_box_px=40,
-        )
-        detector = aruco.ArucoMarkerDetector(roi_config=config)
-        prior = np.asarray([[20, 20], [60, 20], [60, 60], [20, 60]], dtype=np.float64)
-        crop_corners = np.asarray(
-            [[[5, 5], [15, 5], [15, 15], [5, 15]]], dtype=np.float32
-        )
-
-        with mock.patch.object(
-            detector,
-            "_detect_aruco",
-            return_value=(crop_corners, np.asarray([[4]]), 0),
-        ) as detect:
-            corners, ids, _rejected = detector.detect(frame, priors={4: prior})
-
-        self.assertEqual(detect.call_count, 1)
-        self.assertEqual(detect.call_args.args[0].shape, (40, 40, 3))
-        np.testing.assert_array_equal(ids, np.asarray([[4]]))
-        np.testing.assert_allclose(
-            corners[0].reshape(4, 2),
-            crop_corners.reshape(4, 2) + np.asarray([20.0, 20.0]),
-        )
-
-    def test_previous_with_roi_batches_multiple_boxes_in_one_detection(self):
-        frame = np.zeros((200, 300, 3), dtype=np.uint8)
-        config = roi.RoiConfig(
-            enabled=True, previous_with_roi=True, corner_box_px=40
-        )
-        detector = aruco.ArucoMarkerDetector(roi_config=config)
-        priors = {
-            0: np.asarray([[20, 20], [60, 20], [60, 60], [20, 60]], dtype=np.float64),
-            1: np.asarray([[200, 100], [240, 100], [240, 140], [200, 140]], dtype=np.float64),
-        }
-        montage_corners = [
-            np.asarray([[[5, 5], [15, 5], [15, 15], [5, 15]]], dtype=np.float32),
-            np.asarray([[[48, 6], [58, 6], [58, 16], [48, 16]]], dtype=np.float32),
-        ]
-        montage_ids = np.asarray([[0], [1]], dtype=np.int32)
-
-        with mock.patch.object(
-            detector,
-            "_detect_aruco",
-            return_value=(montage_corners, montage_ids, 0),
-        ) as detect:
-            corners, ids, _rejected = detector.detect(frame, priors=priors)
-
-        self.assertEqual(detect.call_count, 1)
-        self.assertEqual(detect.call_args.args[0].shape, (40, 80, 3))
-        self.assertEqual(set(np.asarray(ids).reshape(-1)), {0, 1})
-        by_id = {int(mid): np.asarray(c).reshape(4, 2) for c, mid in zip(corners, np.asarray(ids).reshape(-1))}
-        np.testing.assert_allclose(
-            by_id[0], montage_corners[0].reshape(4, 2) + np.asarray([20.0, 20.0])
-        )
-        np.testing.assert_allclose(
-            by_id[1],
-            montage_corners[1].reshape(4, 2)
-            + np.asarray([200.0 - 40.0, 100.0]),
-        )
-
-    def test_previous_with_roi_prefers_nearest_candidate_and_rejects_seam_crossers(self):
-        frame = np.zeros((200, 300, 3), dtype=np.uint8)
-        config = roi.RoiConfig(
-            enabled=True, previous_with_roi=True, corner_box_px=40
-        )
-        detector = aruco.ArucoMarkerDetector(roi_config=config)
-        priors = {
-            0: np.asarray([[20, 20], [60, 20], [60, 60], [20, 60]], dtype=np.float64),
-            1: np.asarray([[200, 100], [240, 100], [240, 140], [200, 140]], dtype=np.float64),
-        }
-        def corners_at(x, y, size=10):
-            return np.asarray(
-                [[[x, y], [x + size, y], [x + size, y + size], [x, y + size]]],
-                dtype=np.float32,
-            )
-        raw_corners = [
-            corners_at(36, 6, 8),
-            corners_at(38, 6, 8),
-            corners_at(5, 5),
-            corners_at(15, 15),
-            corners_at(2, 6),
-            corners_at(48, 6),
-        ]
-        raw_ids = np.asarray([[0], [0], [0], [0], [1], [1]], dtype=np.int32)
-        with mock.patch.object(
-            detector, "_processing_variants", return_value=[frame]
-        ), mock.patch.object(
-            detector, "_detect", return_value=(raw_corners, raw_ids, [])
-        ):
-            corners, ids, _rejected = detector.detect(frame, priors=priors)
-        by_id = {int(mid): np.asarray(c).reshape(4, 2) for c, mid in zip(corners, np.asarray(ids).reshape(-1))}
-        self.assertEqual(set(by_id), {0, 1})
-        np.testing.assert_allclose(
-            by_id[0], raw_corners[3].reshape(4, 2) + np.asarray([20.0, 20.0])
-        )
-        np.testing.assert_allclose(
-            by_id[1],
-            raw_corners[5].reshape(4, 2)
-            + np.asarray([200.0 - 40.0, 100.0]),
-        )
-
-    def test_roi_config_requires_one_detector_mode(self):
+    def test_roi_config_enables_geometric_detection(self):
         self.assertTrue(
             roi.RoiConfig(enabled=True).geometric_detection
         )
-        with self.assertRaises(ValueError):
-            roi.RoiConfig(
-                enabled=True,
-                previous_with_roi=True,
-                geometric_detection=True,
-            )
 
 
 class DetectorTests(unittest.TestCase):
@@ -1281,6 +1170,8 @@ class AdaptiveDetectionTests(unittest.TestCase):
         self.assertGreater(
             ultra_hd.adaptiveThreshWinSizeMax, large.adaptiveThreshWinSizeMax
         )
+        self.assertEqual(base.perspectiveRemovePixelPerCell, 4)
+        self.assertGreater(ultra_hd.perspectiveRemovePixelPerCell, 4)
 
     def test_noisy_marker_2_needs_full_error_correction(self):
         dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)

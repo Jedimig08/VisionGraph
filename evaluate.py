@@ -185,7 +185,7 @@ def build_parser():
         choices=[*(spec.name for spec in eval_cases.MODE_SPECS), "all"],
         default=None,
         metavar="MODE",
-        help="detection mode(s) to evaluate (default geometric; all = previous, previous-with-ROI, geometric)",
+        help="detection mode(s) to evaluate (default geometric; all = previous, geometric)",
     )
     parser.add_argument(
         "--all-resolutions",

@@ -109,7 +109,6 @@ class VisionPipeline:
         area_height,
         calibration=None,
         roi_detection=False,
-        previous_with_roi=False,
         geometric_detection=False,
         marker_size_ratio=1.8,
         sentinel_enabled=True,
@@ -121,7 +120,6 @@ class VisionPipeline:
         )
         roi_config = RoiConfig(
             enabled=bool(roi_detection),
-            previous_with_roi=bool(previous_with_roi),
             geometric_detection=bool(geometric_detection),
             marker_size_ratio=marker_size_ratio,
         )
@@ -132,7 +130,6 @@ class VisionPipeline:
         )
         self.seq = 0
         self.roi_detection = bool(roi_detection)
-        self.previous_with_roi = bool(previous_with_roi)
         self.geometric_detection = bool(geometric_detection)
         self.marker_size_ratio = float(marker_size_ratio)
         # False = assume the board/phone never moves after calibration:

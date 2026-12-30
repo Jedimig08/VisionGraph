@@ -183,11 +183,10 @@ visiongraph-service restart
 is available and how to stop it. The viewer PID is kept in
 `~/.config/visiongraph/termux_web.pid` and output in `termux_web.log`. Settings live in
 `~/.config/visiongraph/termux_service.conf` (`WIDTH`, `HEIGHT`, `FPS`, `CAMERA_ID`,
-`RES`, `HOST`, `PORT`, `SOURCE`, `ROI_DETECTION`, `PREVIOUS_WITH_ROI`,
-`GEOMETRIC_DETECTION`, `MARKER_SIZE_RATIO`, `ROI_DEBUG`). Set `SOURCE=mjpeg` to use
-the MJPEG fallback instead of H.264.
-Set `ROI_DETECTION=1` and exactly one of `PREVIOUS_WITH_ROI=1` or
-`GEOMETRIC_DETECTION=1` to enable an ROI mode. Empty `CAMERA_ID` and `RES`
+`RES`, `HOST`, `PORT`, `SOURCE`, `ROI_DETECTION`, `GEOMETRIC_DETECTION`,
+`MARKER_SIZE_RATIO`, `ROI_DEBUG`). Set `SOURCE=mjpeg` to use the MJPEG fallback
+instead of H.264. Set `ROI_DETECTION=1` and `GEOMETRIC_DETECTION=1` to enable
+ROI mode. Empty `CAMERA_ID` and `RES`
 mean auto-select; edit the file or use the web Setup panel to change them.
 
 The installer adds guarded lines to `~/.bashrc`, so opening Termux starts `sshd` and

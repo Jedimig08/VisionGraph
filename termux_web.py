@@ -27,14 +27,8 @@ empty_pose = snapshot.empty_pose
 
 
 def _validate_detection_modes(parser, args):
-    if not args.roi_detection and (
-        args.previous_with_roi or args.geometric_detection
-    ):
+    if not args.roi_detection and args.geometric_detection:
         parser.error("--roi-detection is required for ROI detection modes")
-    if args.roi_detection and args.previous_with_roi == args.geometric_detection:
-        parser.error(
-            "--roi-detection requires exactly one of --previous-with-roi or --geometric-detection"
-        )
 
 
 class VisionProcessor:
@@ -48,7 +42,6 @@ class VisionProcessor:
         state_path=None,
         source="h264",
         roi_detection=False,
-        previous_with_roi=False,
         geometric_detection=False,
         no_sentinel=False,
         bitrate=None,
@@ -65,7 +58,6 @@ class VisionProcessor:
             raise ValueError(f"unsupported source {source!r}")
         self.source = source
         self.roi_detection = bool(roi_detection)
-        self.previous_with_roi = bool(previous_with_roi)
         self.geometric_detection = bool(geometric_detection)
         self.no_sentinel = bool(no_sentinel)
         self.bitrate = int(bitrate) if bitrate else None
@@ -127,7 +119,6 @@ class VisionProcessor:
             "fps": self.fps,
             "area": [self.area_width, self.area_height],
             "roi_detection": self.roi_detection,
-            "previous_with_roi": self.previous_with_roi,
             "geometric_detection": self.geometric_detection,
             "marker_size_ratio": self.marker_size_ratio,
             "debug_roi": self.debug_roi,
@@ -172,8 +163,6 @@ class VisionProcessor:
         ]
         if self.roi_detection:
             command += ["--roi-detection"]
-            if self.previous_with_roi:
-                command += ["--previous-with-roi"]
             if self.geometric_detection:
                 command += ["--geometric-detection"]
             if self.no_sentinel:
@@ -282,7 +271,6 @@ def main(argv=None):
         help="live camera stream type (default h264)",
     )
     parser.add_argument("--roi-detection", action="store_true")
-    parser.add_argument("--previous-with-roi", action="store_true")
     parser.add_argument("--geometric-detection", action="store_true")
     parser.add_argument("--no-sentinel", action="store_true")
     parser.add_argument("--bitrate", type=int, default=None)
@@ -305,7 +293,6 @@ def main(argv=None):
         resolution=config["resolution"],
         source=args.source,
         roi_detection=args.roi_detection,
-        previous_with_roi=args.previous_with_roi,
         geometric_detection=args.geometric_detection,
         no_sentinel=args.no_sentinel,
         bitrate=args.bitrate,

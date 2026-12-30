@@ -203,21 +203,13 @@ class ArgvMappingTests(unittest.TestCase):
     def test_previous_has_no_roi_flags(self):
         argv = self.argv("previous")
         self.assertNotIn("--roi-detection", argv)
-        self.assertNotIn("--previous-with-roi", argv)
         self.assertNotIn("--geometric-detection", argv)
         self.assertNotIn("--debug-frames", argv)
-
-    def test_previous_with_roi_flags(self):
-        argv = self.argv("previous-with-ROI")
-        self.assertIn("--roi-detection", argv)
-        self.assertIn("--previous-with-roi", argv)
-        self.assertNotIn("--geometric-detection", argv)
 
     def test_geometric_flags(self):
         argv = self.argv("geometric")
         self.assertIn("--roi-detection", argv)
         self.assertIn("--geometric-detection", argv)
-        self.assertNotIn("--previous-with-roi", argv)
 
     def test_required_values_are_passed(self):
         argv = self.argv("previous")
@@ -266,7 +258,9 @@ class MatrixTests(unittest.TestCase):
             ["640x480", "800x600"], modes=benchmark.MODES
         )
         self.assertEqual(runs[0].mode, "previous")
-        self.assertEqual(runs[3].mode, "previous-with-ROI")
+        self.assertEqual(runs[1].mode, "geometric")
+        self.assertEqual(runs[2].mode, "geometric")
+        self.assertEqual(runs[3].mode, "previous")
 
 
 class CalibrationStartTests(unittest.TestCase):
@@ -300,7 +294,7 @@ class CalibrationStartTests(unittest.TestCase):
         self.assertFalse(self.recorder.state.measuring)
 
     def test_roi_starts_after_finish_bootstrap_with_priors(self):
-        self.recorder.reset(make_run("previous-with-ROI"))
+        self.recorder.reset(make_run("geometric"))
         self.clock.advance(3.0)
         self.recorder.finish_bootstrap_call(lambda: {1: "corners"})
         self.assertTrue(self.recorder.state.measuring)
@@ -467,7 +461,6 @@ class RunMatrixTests(unittest.TestCase):
         )
         runs = [
             make_run("previous"),
-            make_run("previous-with-ROI"),
             make_run("geometric"),
         ]
         calls = []
@@ -475,7 +468,7 @@ class RunMatrixTests(unittest.TestCase):
         def fake_main(argv):
             calls.append(argv)
             state = recorder.state
-            if state.run.mode == "previous-with-ROI":
+            if state.run.mode == "previous":
                 raise SystemExit(1)
             state.begin(0.0)
             state.record_step(0.0, 0.010)
@@ -505,17 +498,17 @@ class RunMatrixTests(unittest.TestCase):
             )
             writer.close()
             self.assertEqual(
-                [row["status"] for row in rows], ["PASS", "FAIL", "PASS"]
+                [row["status"] for row in rows], ["FAIL", "PASS"]
             )
             self.assertEqual(
                 [row["stream_source"] for row in rows],
-                ["h264", "h264", "h264"],
+                ["h264", "h264"],
             )
-            self.assertEqual(len(calls), 3)
+            self.assertEqual(len(calls), 2)
             self.assertEqual(calls[0][calls[0].index("--source") + 1], "h264")
             self.assertEqual(calls[0][calls[0].index("--bitrate") + 1], "8000000")
             with path.open(newline="", encoding="utf-8") as handle:
-                self.assertEqual(len(list(csv.DictReader(handle))), 3)
+                self.assertEqual(len(list(csv.DictReader(handle))), 2)
 
     def test_stream_source_and_bitrate_are_forwarded(self):
         clock = FakeClock()
@@ -748,7 +741,7 @@ class VideoRecorderTests(unittest.TestCase):
 
     def test_video_ending_before_calibration_fails(self):
         _, recorder = self.make_recorder()
-        run = self.video_run("previous-with-ROI")
+        run = self.video_run("geometric")
         state = recorder.reset(run)
         source = SimpleNamespace(time=0.0)
         self.assertIsNone(recorder.read_call(lambda item: None, source))
@@ -759,7 +752,7 @@ class VideoRecorderTests(unittest.TestCase):
 
     def test_roi_bootstrap_starts_video_measurement(self):
         _, recorder = self.make_recorder()
-        run = self.video_run("previous-with-ROI")
+        run = self.video_run("geometric")
         state = recorder.reset(run)
         state.current_video_time = 4.0
         recorder.finish_bootstrap_call(lambda: {1: "corners"})

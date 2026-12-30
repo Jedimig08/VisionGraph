@@ -49,6 +49,7 @@ def configure_aruco_params(cv2_module=cv2, scale=1.0):
         "maxMarkerPerimeterRate": 4.0,
         "polygonalApproxAccuracyRate": 0.03,
         "errorCorrectionRate": 1.0,
+        "perspectiveRemovePixelPerCell": max(4, int(round(4 * scale))),
         "cornerRefinementMethod": aruco.CORNER_REFINE_SUBPIX,
         "cornerRefinementWinSize": _odd(5 * scale),
         "cornerRefinementMaxIterations": 30,
@@ -157,7 +158,7 @@ class ArucoMarkerDetector:
         if roi_config.enabled:
             if not priors:
                 self.last_roi_debug = {
-                    "mode": "geometric-roi" if roi_config.geometric_detection else "previous-roi",
+                    "mode": "geometric-roi",
                     "status": "ROI waiting for priors",
                     "priors": {},
                     "boxes": {},
@@ -167,14 +168,9 @@ class ArucoMarkerDetector:
                     "candidates": [],
                 }
                 return [], None, 0
-            if roi_config.previous_with_roi:
-                detections, missing = self._detect_previous_in_priors(
-                    frame, priors, roi_config
-                )
-            else:
-                detections, missing = self._detect_with_priors(
-                    frame, priors, roi_config, corner_ids=corner_ids
-                )
+            detections, missing = self._detect_with_priors(
+                frame, priors, roi_config, corner_ids=corner_ids
+            )
             ids = np.asarray(sorted(detections), dtype=np.int32).reshape(-1, 1)
             corners = [detections[int(marker_id)] for marker_id in ids.reshape(-1)]
             return corners, ids if ids.size else None, len(missing)

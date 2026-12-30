@@ -313,17 +313,6 @@ class RoiBootstrapTests(unittest.TestCase):
                 parser,
                 SimpleNamespace(
                     roi_detection=False,
-                    previous_with_roi=True,
-                    geometric_detection=False,
-                    marker_size_ratio=1.8,
-                ),
-            )
-        with self.assertRaises(ValueError):
-            visiongraph._validate_detection_modes(
-                parser,
-                SimpleNamespace(
-                    roi_detection=True,
-                    previous_with_roi=True,
                     geometric_detection=True,
                     marker_size_ratio=1.8,
                 ),
@@ -333,7 +322,6 @@ class RoiBootstrapTests(unittest.TestCase):
                 parser,
                 SimpleNamespace(
                     roi_detection=True,
-                    previous_with_roi=False,
                     geometric_detection=True,
                     marker_size_ratio=0,
                 ),

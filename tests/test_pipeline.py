@@ -109,7 +109,7 @@ class VisionPipelineTests(unittest.TestCase):
 
     def test_finish_bootstrap_seeds_carriage_from_corner_priors(self):
         pipe = pipeline.VisionPipeline(
-            600, 400, roi_detection=True, previous_with_roi=True
+            600, 400, roi_detection=True
         )
 
         def square(center):
@@ -278,13 +278,12 @@ class VisionPipelineTests(unittest.TestCase):
             600,
             400,
             roi_detection=True,
-            previous_with_roi=True,
+            geometric_detection=True,
             marker_size_ratio=2.0,
         )
 
         self.assertTrue(pipe.detector.roi_config.enabled)
-        self.assertTrue(pipe.detector.roi_config.previous_with_roi)
-        self.assertFalse(pipe.detector.roi_config.geometric_detection)
+        self.assertTrue(pipe.detector.roi_config.geometric_detection)
         self.assertEqual(pipe.detector.roi_config.marker_size_ratio, 2.0)
 
     def test_step_without_priors_does_not_scan_the_full_frame(self):

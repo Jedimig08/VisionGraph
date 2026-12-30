@@ -292,7 +292,7 @@ class SharedWorkerTests(unittest.TestCase):
 
 
 class ModeValidationTests(unittest.TestCase):
-    def test_requires_one_detector_when_roi_is_enabled(self):
+    def test_requires_roi_when_geometric_is_enabled(self):
         class FailingParser:
             def error(self, message):
                 raise ValueError(message)
@@ -301,9 +301,8 @@ class ModeValidationTests(unittest.TestCase):
             termux_web._validate_detection_modes(
                 FailingParser(),
                 SimpleNamespace(
-                    roi_detection=True,
-                    previous_with_roi=False,
-                    geometric_detection=False,
+                    roi_detection=False,
+                    geometric_detection=True,
                 ),
             )
 
