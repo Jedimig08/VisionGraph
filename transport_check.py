@@ -414,11 +414,34 @@ def run_benchmark_cli(args, camera_id, parser):
     default_resolution, above_threshold = pick_default_resolution(modes, rows)
 
     write_error = None
+    summary_modes = modes
+    summary_default = default_resolution
+    summary_fps = args.fps
     if default_resolution is not None and args.write_config:
         try:
+            write_modes = modes
+            write_default = default_resolution
+            write_fps = args.fps
+            if args.resolutions:
+                # A subset retest updates only the resolutions it measured;
+                # it must not wipe rows or the default from a full benchmark.
+                existing_modes = (
+                    machine_config.load_stream_modes_by_resolution()
+                )
+                write_modes = {**existing_modes, **modes}
+                existing_setup = machine_config.load_stream_setup()
+                if (
+                    existing_setup
+                    and existing_setup["resolution"] in write_modes
+                ):
+                    write_default = existing_setup["resolution"]
+                    write_fps = existing_setup["fps"]
             machine_config.save_stream_config(
-                default_resolution, args.fps, modes
+                write_default, write_fps, write_modes
             )
+            summary_modes = write_modes
+            summary_default = write_default
+            summary_fps = write_fps
         except (OSError, ValueError) as exc:
             write_error = exc
     if not args.write_config:
@@ -430,10 +453,10 @@ def run_benchmark_cli(args, camera_id, parser):
 
     print(format_benchmark_summary(
         rows,
-        modes,
-        default_resolution,
+        summary_modes,
+        summary_default,
         above_threshold,
-        args.fps,
+        summary_fps,
         config_path=machine_config.CONFIG_PATH,
         status=status,
     ))

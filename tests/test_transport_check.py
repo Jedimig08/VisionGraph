@@ -391,6 +391,46 @@ def test_main_benchmark_write_config_only_when_requested(tmp_path, monkeypatch, 
     assert "written" in capsys.readouterr().out
 
 
+def test_main_benchmark_subset_write_merges_existing_modes(tmp_path, monkeypatch, capsys):
+    config_path = tmp_path / "machine.json"
+    config_path.write_text(json.dumps({
+        "camera_id": "2",
+        "stream_setup": {"resolution": "1920x1440", "fps": 30},
+        "stream_modes_by_resolution": {
+            "640x480": "gl",
+            "960x720": "gl",
+            "1920x1440": "gl",
+        },
+    }), encoding="utf-8")
+    monkeypatch.setattr(machine_config, "CONFIG_PATH", config_path)
+    fake_stats = {"h264Pipeline": "camera2-surface", "grayscaleMode": "off"}
+
+    def fake_check(mode, url, seconds, stats_fetch, source_factory):
+        resolution = url.split("res=")[1].split("&")[0]
+        fps = 25.0 if mode == "colour" else (24.5 if mode == "mono" else 24.8)
+        spread = 18.0 if mode == "colour" else 0.0
+        stats = dict(fake_stats, grayscaleMode="off" if mode == "colour" else mode)
+        return make_row(mode, fps, spread, stats=stats, resolution=resolution)
+
+    monkeypatch.setattr(tc, "check_mode", fake_check)
+    monkeypatch.setattr(tc, "fetch_stats", lambda *a, **kw: fake_stats)
+
+    code = tc.main([
+        "--benchmark", "--write-config", "--camera-id", "2",
+        "--resolutions", "960x720",
+    ])
+
+    assert code == 0
+    payload = json.loads(config_path.read_text(encoding="utf-8"))
+    assert payload["stream_setup"] == {"resolution": "1920x1440", "fps": 30}
+    assert payload["stream_modes_by_resolution"] == {
+        "640x480": "gl",
+        "960x720": "mono",
+        "1920x1440": "gl",
+    }
+    assert "Default: 1920x1440 @ 30 fps requested, mode gl" in capsys.readouterr().out
+
+
 def test_main_benchmark_all_failed_cells_does_not_write_config(tmp_path, monkeypatch, capsys):
     import camera_select
 
