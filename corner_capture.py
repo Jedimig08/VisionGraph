@@ -35,6 +35,13 @@ CONNECT_TIMEOUT_SECONDS = 10.0
 # with no frames (Galaxy smoke test 2026-12-28); retry before recording.
 CONNECT_ATTEMPTS = 3
 CONNECT_RETRY_DELAYS = (2.0, 5.0)
+# Below this mean Y the scene is effectively dark; a capture would
+# measure a black frame, not the transport (light-off, 2026-12-28).
+MIN_BRIGHTNESS = 20.0
+# Real gray has channel spread 0; colour is ~36-48 on the Galaxy.
+# Anything above this is not gray, whatever the flag claimed
+# (mono-effect fake, 2026-12-29).
+MAX_GRAY_SPREAD = 2.0
 
 
 class CaptureError(RuntimeError):
@@ -112,7 +119,12 @@ def cell_url(hub_url, camera_id, cell, fps):
     resolution = corner_session.format_resolution(cell.resolution)
     if cell.transport == "raw":
         path = f"{base}/gray-ws/{urllib.parse.quote(str(camera_id), safe='')}"
-        query = {"res": resolution, "fps": int(fps)}
+        # Workaround, delete when CommandHub is fixed: startH264Camera
+        # does not update activeGrayscale/activeRawGray, so a raw request
+        # at the same res/fps as the running H.264 stream thinks raw is
+        # already active and never switches (zero frames, 2026-12-29).
+        # fps-1 mismatches the stale state and forces the switch.
+        query = {"res": resolution, "fps": max(1, int(fps) - 1)}
     else:
         path = f"{base}/h264-ws/{urllib.parse.quote(str(camera_id), safe='')}"
         query = {
@@ -331,6 +343,38 @@ def _cell_timing(cell, seconds):
     return seconds, 50, max(seconds, 20.0), False
 
 
+# --- scene sanity: brightness and real-gray verification -------------------
+
+def frame_brightness(frame_bytes):
+    """Mean Y of a raw frame; 0 is black, ~114 is the lit marker scene."""
+    if not frame_bytes:
+        return 0.0
+    return sum(frame_bytes) / len(frame_bytes)
+
+
+def channel_spread(rgb):
+    """Mean per-pixel max-min channel spread; 0.0 is truly gray."""
+    import numpy as np
+
+    frame = np.asarray(rgb).astype(np.int16)
+    return float(np.mean(frame.max(axis=2) - frame.min(axis=2)))
+
+
+def first_frame_spread(path):
+    """Channel spread of a recorded clip's first frame; None w/o PyAV."""
+    try:
+        import av
+    except ImportError:
+        return None
+    container = av.open(str(path))
+    try:
+        for frame in container.decode(video=0):
+            return channel_spread(frame.to_ndarray(format="rgb24"))
+    finally:
+        container.close()
+    return None
+
+
 # --- marker bootstrap check -------------------------------------------------
 
 def default_marker_checker(frame_bytes, cell):
@@ -385,6 +429,18 @@ def check_group_markers(args, resolution, connect, clock, checker, printer,
         raise CaptureError(
             f"no raw frame at {corner_session.format_resolution(resolution)} "
             "for marker check"
+        )
+    brightness = frame_brightness(grabbed[0])
+    printer(
+        f"scene brightness {brightness:.1f} at "
+        f"{corner_session.format_resolution(resolution)}"
+    )
+    if brightness < MIN_BRIGHTNESS:
+        raise CaptureError(
+            f"scene too dark at "
+            f"{corner_session.format_resolution(resolution)} "
+            f"(brightness {brightness:.1f} < {MIN_BRIGHTNESS:g}); "
+            "turn the light on before capturing"
         )
     verdict = checker(grabbed[0], probe)
     if verdict is None:
@@ -499,6 +555,7 @@ class Context:
     probe: object
     preflight_info: dict
     sleep: object = time.sleep
+    spread: object = None  # first_frame_spread, injectable for tests
 
 
 def _write_sidecar(context, cell, stats, file_format, extra):
@@ -607,6 +664,20 @@ def capture_quality_cell(context, cell):
                 f"{corner_session.format_resolution(recorded)} instead of "
                 f"{corner_session.format_resolution(cell.resolution)}"
             )
+        extra = {"probe_frames": probe["frames"],
+                 "codec": probe.get("codec") or "h264"}
+        if cell.transport == "h264-gray":
+            # Never trust the grayscale flag: verify the recording is
+            # actually gray before it enters the session as evidence.
+            spread = (context.spread or first_frame_spread)(provisional)
+            extra["gray_channel_spread"] = spread
+            if spread is not None and spread > MAX_GRAY_SPREAD:
+                provisional.unlink(missing_ok=True)
+                raise CaptureError(
+                    f"grayscale stream is not gray (channel spread "
+                    f"{spread:.1f} > {MAX_GRAY_SPREAD:g}); refusing to "
+                    "record it as a gray cell"
+                )
         stem = corner_session.build_stem(
             cell, args.device_name, args.camera_id, fps, stamp
         )
@@ -615,8 +686,7 @@ def capture_quality_cell(context, cell):
         part.unlink(missing_ok=True)
         sidecar = _write_sidecar(
             context, cell, stats, "mp4-h264",
-            {"data_file": data_path.name, "probe_frames": probe["frames"],
-             "codec": probe.get("codec") or "h264"},
+            {"data_file": data_path.name, **extra},
         )
     sidecar_path = context.session_dir / f"{stem}.json"
     state_store.atomic_write_bytes(
@@ -901,7 +971,8 @@ def _cells_for(args, kind):
     resolutions = corner_session.parse_resolutions(args.resolutions)
     if kind == "quality":
         return corner_session.quality_cells(
-            resolutions, corner_session.parse_bitrates(args.bitrates)
+            resolutions, corner_session.parse_bitrates(args.bitrates),
+            reverse=getattr(args, "reverse_order", False),
         )
     if kind == "sustained":
         return corner_session.sustained_cells(resolutions, fps=args.fps)
@@ -910,7 +981,7 @@ def _cells_for(args, kind):
 
 def run_session(args, kind, *, connect=None, clock=time.monotonic,
                 sleep=time.sleep, printer=print, remux=None, probe=None,
-                step=None, decoder=None, marker_checker=None,
+                step=None, decoder=None, marker_checker=None, spread=None,
                 fetch_json=None, disk_usage=None, run_preflight=True):
     connect = connect or _default_connect
     remux = remux or phone_record._remux_h264
@@ -964,7 +1035,7 @@ def run_session(args, kind, *, connect=None, clock=time.monotonic,
         session["preflight"] = info
     corner_session.write_session(session_dir, session)
     context = Context(args, session, session_dir, connect, clock, printer,
-                      remux, probe, info, sleep=sleep)
+                      remux, probe, info, sleep=sleep, spread=spread)
     printer(
         f"{kind} session {session['session_id']}: {len(pending)} cells to "
         f"capture, {skipped} already complete"
@@ -1088,6 +1159,9 @@ def _add_common(parser):
                         help="resume this existing session folder")
     parser.add_argument("--idle-timeout", type=float, default=10.0,
                         help="fail a cell after this long without data")
+    parser.add_argument("--reverse-order", action="store_true",
+                        help="quality: flip bitrate/transport order per "
+                             "group (second pass cancels order drift)")
     parser.add_argument("--no-marker-check", action="store_true",
                         help="skip the per-group marker bootstrap check")
 

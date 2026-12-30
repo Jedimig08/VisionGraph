@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import corner_capture
 import corner_session
 
-RAW_640 = bytes(640 * 480)
+RAW_640 = bytes([114]) * (640 * 480)  # lit scene, brightness 114
 NAL = b"\x00\x00\x00\x01\x65" + bytes(100)  # VCL NAL, type 5 (IDR)
 SPS = b"\x00\x00\x00\x01\x67" + bytes(20)   # NAL type 7
 PPS = b"\x00\x00\x00\x01\x68" + bytes(10)   # NAL type 8
@@ -110,7 +110,7 @@ class CaptureSessionTests(unittest.TestCase):
         return corner_capture.run_session(
             args, "quality", connect=connect, clock=clock,
             sleep=lambda seconds: None, printer=lambda *a: None,
-            remux=remux, probe=fake_probe, run_preflight=False,
+            remux=remux, probe=fake_probe, run_preflight=False, spread=lambda path: 0.0,
         )
 
     def test_quality_group_end_to_end(self):
@@ -195,7 +195,7 @@ class CaptureSessionTests(unittest.TestCase):
             again = corner_capture.run_session(
                 args, "quality", connect=FakeConnect([]), clock=clock,
                 sleep=lambda s: None, printer=lambda *a: None,
-                remux=fake_remux, probe=fake_probe, run_preflight=False,
+                remux=fake_remux, probe=fake_probe, run_preflight=False, spread=lambda path: 0.0,
             )
             self.assertEqual(again["status"], "complete")
             self.assertEqual(again["completed"], 0)
@@ -217,7 +217,7 @@ class CaptureSessionTests(unittest.TestCase):
 
     def test_smoke_test_session(self):
         clock = FakeClock()
-        raw_4k = bytes(4000 * 3000)
+        raw_4k = bytes([114]) * (4000 * 3000)
         connect = FakeConnect([
             raw_events(clock, 55), h264_events(clock), h264_events(clock),
             raw_events(clock, 11, frame=raw_4k),
@@ -227,7 +227,7 @@ class CaptureSessionTests(unittest.TestCase):
             summary = corner_capture.run_session(
                 args, "smoke-test", connect=connect, clock=clock,
                 sleep=lambda s: None, printer=lambda *a: None,
-                remux=fake_remux, probe=fake_probe, run_preflight=False,
+                remux=fake_remux, probe=fake_probe, run_preflight=False, spread=lambda path: 0.0,
             )
             self.assertEqual(summary["status"], "complete")
             self.assertEqual(summary["completed"], 4)
@@ -262,7 +262,7 @@ class H264WarmupGateTests(unittest.TestCase):
             summary = corner_capture.run_session(
                 args, "quality", connect=connect, clock=clock,
                 sleep=lambda s: None, printer=lambda *a: None,
-                remux=recording_remux, probe=fake_probe,
+                remux=recording_remux, probe=fake_probe, spread=lambda path: 0.0,
                 run_preflight=False,
             )
             self.assertEqual(summary["status"], "complete")
@@ -361,7 +361,8 @@ class ConnectionRetryTests(unittest.TestCase):
     def collect_raw(self, connect, clock, sleeps):
         kept = []
         return corner_capture.collect(
-            "ws://127.0.0.1:8080/gray-ws/2?res=640x480&fps=30",
+            # fps-1: CommandHub stale-state workaround, see cell_url.
+            "ws://127.0.0.1:8080/gray-ws/2?res=640x480&fps=29",
             connect=connect, clock=clock, warmup_seconds=1.0,
             seconds=1.0, is_frame=lambda data: True,
             on_message=lambda data, is_kept: kept.append(data) if is_kept else None,
@@ -405,7 +406,7 @@ class MarkerCheckTests(unittest.TestCase):
         return corner_capture.run_session(
             args, "quality", connect=connect, clock=clock,
             sleep=lambda s: None, printer=printed.append,
-            remux=fake_remux, probe=fake_probe, run_preflight=False,
+            remux=fake_remux, probe=fake_probe, run_preflight=False, spread=lambda path: 0.0,
             marker_checker=checker,
         )
 
@@ -536,12 +537,30 @@ class CliTests(unittest.TestCase):
         raw = corner_session.smoke_test_cells()[0]
         self.assertEqual(
             corner_capture.cell_url("http://127.0.0.1:8080", "2", raw, 30),
-            "ws://127.0.0.1:8080/gray-ws/2?res=640x480&fps=30",
+            # fps-1: CommandHub stale-state workaround, see cell_url.
+            "ws://127.0.0.1:8080/gray-ws/2?res=640x480&fps=29",
         )
         gray = corner_session.smoke_test_cells()[2]
         self.assertIn("grayscale=true",
                       corner_capture.cell_url("http://127.0.0.1:8080",
                                               "2", gray, 30))
+
+
+class SceneSanityTests(unittest.TestCase):
+    def test_frame_brightness(self):
+        self.assertEqual(corner_capture.frame_brightness(bytes([0, 0])), 0.0)
+        self.assertEqual(
+            corner_capture.frame_brightness(bytes([100, 120])), 110.0)
+        self.assertEqual(corner_capture.frame_brightness(b""), 0.0)
+
+    def test_channel_spread(self):
+        import numpy as np
+
+        gray = np.full((4, 4, 3), 100, np.uint8)
+        self.assertEqual(corner_capture.channel_spread(gray), 0.0)
+        colour = gray.copy()
+        colour[:, :, 0] = 160
+        self.assertEqual(corner_capture.channel_spread(colour), 60.0)
 
 
 if __name__ == "__main__":

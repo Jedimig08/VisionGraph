@@ -22,6 +22,8 @@ def write_cell(session, sequence, role, transport, bitrate, frames):
         "data_file": data_name,
         "frames": len(frames),
         "effective_fps": 28.0,
+        "byte_count": 1_250_000,
+        "elapsed_seconds": 10.0,
     }
     Path(session, stem + ".json").write_text(json.dumps(sidecar))
 
@@ -61,11 +63,26 @@ class TestCornerAnalyze(unittest.TestCase):
 
     def test_psnr_identical_is_inf(self):
         ref = np.full((4, 4), 100.0)
-        psnr, edge = ca.frame_metrics(
+        metrics = ca.frame_metrics(
             np.full((4, 4), 100, np.uint8), ref, np.ones((4, 4), bool)
         )
-        self.assertEqual(psnr, float("inf"))
-        self.assertEqual(edge, 0.0)
+        self.assertEqual(metrics["psnr"], float("inf"))
+        self.assertEqual(metrics["edge_mae"], 0.0)
+        self.assertEqual(metrics["mean_offset"], 0.0)
+
+    def test_constant_offset_is_not_codec_damage(self):
+        ref = np.full((4, 4), 100.0)
+        metrics = ca.frame_metrics(
+            np.full((4, 4), 110, np.uint8), ref, np.ones((4, 4), bool)
+        )
+        self.assertEqual(metrics["mean_offset"], 10.0)
+        self.assertLess(metrics["psnr"], 30.0)
+        self.assertEqual(metrics["psnr_offset_corrected"], float("inf"))
+
+    def test_actual_bitrate_from_sidecar_bytes(self):
+        cell = {"byte_count": 1_250_000, "elapsed_seconds": 10.0}
+        self.assertEqual(ca.actual_bitrate_mbps(cell), 1.0)
+        self.assertIsNone(ca.actual_bitrate_mbps({}))
 
     def test_analyze_and_verdict(self):
         results = ca.analyze(self.session)
@@ -75,6 +92,8 @@ class TestCornerAnalyze(unittest.TestCase):
         self.assertGreater(
             cells["h264-colour"]["psnr_mean"], cells["h264-gray"]["psnr_mean"]
         )
+        self.assertEqual(cells["h264-colour"]["actual_bitrate_mbps"], 1.0)
+        self.assertIn("mean_offset", cells["h264-colour"])
         verdict = results["verdict"]["64x48"]
         self.assertEqual(verdict["h264-colour"]["min_bitrate_mbps"], 8.0)
         self.assertIsNone(verdict["h264-gray"])

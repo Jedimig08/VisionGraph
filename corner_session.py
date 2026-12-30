@@ -174,18 +174,25 @@ class Cell:
         )
 
 
-def quality_cells(resolutions=RESOLUTIONS, bitrates_mbps=BITRATES_MBPS):
+def quality_cells(resolutions=RESOLUTIONS, bitrates_mbps=BITRATES_MBPS,
+                  reverse=False):
     """The 60-cell quality matrix, in capture order.
 
     Resolution groups ascending; inside a group the raw reference, then
     colour/gray pairs per bitrate ascending, then the raw drift repeat.
     With the full matrix that is 55 quality captures plus 5 drift repeats.
+    reverse=True flips bitrate and transport order inside each group
+    (reference first, drift last either way), so a second pass cancels
+    time/order drift instead of confounding it with bitrate.
     """
+    bitrates = list(reversed(bitrates_mbps)) if reverse else list(bitrates_mbps)
+    transports = ("h264-gray", "h264-colour") if reverse else (
+        "h264-colour", "h264-gray")
     cells = []
     for resolution in resolutions:
         cells.append(Cell(len(cells) + 1, "quality", resolution, "raw", "reference"))
-        for bitrate in bitrates_mbps:
-            for transport in ("h264-colour", "h264-gray"):
+        for bitrate in bitrates:
+            for transport in transports:
                 cells.append(
                     Cell(len(cells) + 1, "quality", resolution, transport,
                          "quality", float(bitrate))

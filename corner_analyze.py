@@ -5,6 +5,9 @@ reference frames are averaged into a clean reference image; raw drift frames
 against that mean give the noise floor. Every H.264 cell (colour/gray x
 bitrate) is compared against the same reference: PSNR on the Y plane and
 mean absolute Y error inside an edge mask built from the reference.
+Signed mean offset and offset-corrected PSNR are reported alongside, so a
+pipeline range/coefficient offset is not confused with codec damage; the
+verdict still uses plain PSNR. Actual bitrate comes from sidecar bytes.
 
 Verdict: minimum bitrate per resolution/transport where PSNR is within
 1 dB of the noise floor and edge MAE within 1.5x the noise floor, plus the
@@ -107,29 +110,48 @@ def edge_mask(reference):
     return mask.astype(bool)
 
 
+def _psnr(mse):
+    return float("inf") if mse == 0 else 10.0 * math.log10(255.0**2 / mse)
+
+
 def frame_metrics(frame, reference, mask):
     diff = frame.astype(np.float64) - reference
-    mse = float(np.mean(diff * diff))
-    psnr = float("inf") if mse == 0 else 10.0 * math.log10(255.0**2 / mse)
-    edge_mae = float(np.mean(np.abs(diff[mask]))) if mask.any() else float("nan")
-    return psnr, edge_mae
+    offset = float(np.mean(diff))
+    corrected = diff - offset
+    return {
+        "psnr": _psnr(float(np.mean(diff * diff))),
+        "edge_mae": float(np.mean(np.abs(diff[mask]))) if mask.any() else float("nan"),
+        "mean_offset": offset,
+        "psnr_offset_corrected": _psnr(float(np.mean(corrected * corrected))),
+    }
+
+
+def actual_bitrate_mbps(cell):
+    """Wire bitrate from sidecar bytes over elapsed time, or None."""
+    byte_count = cell.get("byte_count")
+    seconds = cell.get("elapsed_seconds") or cell.get("seconds")
+    if not byte_count or not seconds:
+        return None
+    return float(byte_count) * 8.0 / float(seconds) / 1e6
 
 
 def cell_metrics(session_dir, cell, reference, mask, max_frames=None):
-    psnrs, edges = [], []
+    rows = []
     for frame in iter_gray_frames(session_dir, cell, max_frames=max_frames):
         if frame.shape != reference.shape:
             frame = frame[: reference.shape[0], : reference.shape[1]]
-        psnr, edge = frame_metrics(frame, reference, mask)
-        psnrs.append(psnr)
-        edges.append(edge)
-    if not psnrs:
+        rows.append(frame_metrics(frame, reference, mask))
+    if not rows:
         return None
     return {
-        "frames_sampled": len(psnrs),
-        "psnr_mean": float(np.mean(psnrs)),
-        "psnr_min": float(np.min(psnrs)),
-        "edge_mae_mean": float(np.mean(edges)),
+        "frames_sampled": len(rows),
+        "psnr_mean": float(np.mean([r["psnr"] for r in rows])),
+        "psnr_min": float(np.min([r["psnr"] for r in rows])),
+        "edge_mae_mean": float(np.mean([r["edge_mae"] for r in rows])),
+        "mean_offset": float(np.mean([r["mean_offset"] for r in rows])),
+        "psnr_offset_corrected_mean": float(
+            np.mean([r["psnr_offset_corrected"] for r in rows])
+        ),
     }
 
 
@@ -163,6 +185,7 @@ def analyze(session_dir, max_frames=None):
                     "transport": cell["transport"],
                     "bitrate_mbps": cell.get("bitrate_mbps"),
                     "effective_fps": cell.get("effective_fps") or cell.get("fps"),
+                    "actual_bitrate_mbps": actual_bitrate_mbps(cell),
                     **(metrics or {}),
                 }
             )
@@ -228,13 +251,16 @@ def print_table(results):
             rows.append([
                 row["transport"],
                 f"{row['bitrate_mbps']:g}",
+                f"{row['actual_bitrate_mbps']:.2f}"
+                if row.get("actual_bitrate_mbps") else "-",
                 f"{row['psnr_mean']:.2f}",
-                f"{row['psnr_min']:.2f}",
+                f"{row['psnr_offset_corrected_mean']:.2f}",
+                f"{row['mean_offset']:+.2f}",
                 f"{row['edge_mae_mean']:.3f}",
                 f"{row['effective_fps']:.1f}" if row["effective_fps"] else "-",
             ])
-        headers = ["transport", "Mbps", "PSNR mean", "PSNR min",
-                   "edge MAE", "fps"]
+        headers = ["transport", "cfg Mbps", "actual Mbps", "PSNR",
+                   "PSNR corr", "offset", "edge MAE", "fps"]
         if tabulate:
             print(tabulate(rows, headers=headers, tablefmt="simple"))
         else:
@@ -271,13 +297,17 @@ def main(argv=None):
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "results.json").write_text(json.dumps(results, indent=1))
     if args.csv:
-        lines = ["resolution,transport,bitrate_mbps,psnr_mean,psnr_min,"
+        lines = ["resolution,transport,bitrate_mbps,actual_bitrate_mbps,"
+                 "psnr_mean,psnr_min,psnr_offset_corrected_mean,mean_offset,"
                  "edge_mae_mean,effective_fps"]
         for resolution, data in results["resolutions"].items():
             for row in data["cells"]:
                 lines.append(
                     f"{resolution},{row['transport']},{row['bitrate_mbps']},"
+                    f"{row.get('actual_bitrate_mbps')},"
                     f"{row['psnr_mean']:.3f},{row['psnr_min']:.3f},"
+                    f"{row['psnr_offset_corrected_mean']:.3f},"
+                    f"{row['mean_offset']:.4f},"
                     f"{row['edge_mae_mean']:.4f},{row['effective_fps']}"
                 )
         Path(args.csv).write_text("\n".join(lines) + "\n")

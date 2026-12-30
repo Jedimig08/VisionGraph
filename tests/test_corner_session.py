@@ -39,6 +39,20 @@ class MatrixTests(unittest.TestCase):
         )
         self.assertEqual(len(cells), 4)
 
+    def test_quality_reverse_order(self):
+        cells = corner_session.quality_cells(
+            resolutions=((640, 480),), bitrates_mbps=(0.5, 1, 2, 3),
+            reverse=True,
+        )
+        self.assertEqual(
+            [(c.transport, c.bitrate_mbps) for c in cells],
+            [("raw", None)]
+            + [(t, float(b)) for b in (3, 2, 1, 0.5)
+               for t in ("h264-gray", "h264-colour")]
+            + [("raw", None)],
+        )
+        self.assertEqual([c.sequence for c in cells], list(range(1, 11)))
+
     def test_sustained_matrix(self):
         cells = corner_session.sustained_cells()
         self.assertEqual(len(cells), 15)
