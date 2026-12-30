@@ -14,7 +14,7 @@ Highlights:
 - Live H.264 WebSocket input with MJPEG fallback, plus a phone/Termux viewer.
 - Safety design for future motor control: movement as a short-lived,
   constantly renewed lease where silence means stop
-  ([FUTURE_ESP_IMPROVEMENT.md](FUTURE_ESP_IMPROVEMENT.md)).
+  ([docs/FUTURE_ESP_IMPROVEMENT.md](docs/FUTURE_ESP_IMPROVEMENT.md)).
 
 Status: early development. Detection and pose estimation work in recorded
 and live-stream tests; polargraph kinematics and autonomous motor control are
