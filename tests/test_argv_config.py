@@ -1,3 +1,4 @@
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -156,8 +157,10 @@ class ArgvConfigTests(unittest.TestCase):
         config = self.resolve(self.args(), require_marker_area=True)
         self.assertEqual((config["marker_width"], config["marker_height"]), (210.0, 297.0))
 
-    def test_saved_stream_setup_is_used_when_no_flags(self):
-        machine_config.save_stream_setup("1920x1440", 30, "gl")
+    def test_saved_stream_setup_and_mode_table_used_when_no_flags(self):
+        machine_config.save_stream_config(
+            "1920x1440", 30, {"1920x1440": "gl", "640x480": "mono"}
+        )
         config = self.resolve(
             self.args(res=None, fps=None, grayscale_mode=None)
         )
@@ -165,18 +168,80 @@ class ArgvConfigTests(unittest.TestCase):
         self.assertEqual(config["fps"], 30.0)
         self.assertEqual(config["grayscale_mode"], "gl")
 
-    def test_stream_setup_flags_override_and_update_saved(self):
-        machine_config.save_stream_setup("1920x1440", 30, "gl")
+    def test_res_lookup_uses_mode_for_that_resolution(self):
+        machine_config.save_stream_config(
+            "1920x1440", 30, {"640x480": "mono"}
+        )
+        config = self.resolve(
+            self.args(camera_id="0", res="640x480", fps=None, grayscale_mode=None)
+        )
+        self.assertEqual(config["resolution"], (640, 480))
+        self.assertEqual(config["grayscale_mode"], "mono")
+
+    def test_res_unknown_to_mode_table_falls_back_to_color(self):
+        machine_config.save_stream_config(
+            "1920x1440", 30, {"640x480": "mono"}
+        )
+        config = self.resolve(self.args(res=None, fps=None, grayscale_mode=None))
+        self.assertEqual(config["grayscale_mode"], "color")
+
+    def test_forced_grayscale_mode_is_one_run_only(self):
+        machine_config.save_stream_config("1920x1440", 30, {"1920x1440": "gl"})
         config = self.resolve(self.args(grayscale_mode="mono"))
         self.assertEqual(config["grayscale_mode"], "mono")
         self.assertEqual(
             machine_config.load_stream_setup(),
-            {
-                "resolution": "1920x1440",
-                "fps": 2,
-                "grayscale_mode": "mono",
-            },
+            {"resolution": "1920x1440", "fps": 2},
         )
+        self.assertEqual(
+            machine_config.load_stream_modes_by_resolution(),
+            {"1920x1440": "gl"},
+        )
+        again = self.resolve(
+            self.args(res=None, fps=None, grayscale_mode=None)
+        )
+        self.assertEqual(again["grayscale_mode"], "gl")
+
+    def test_res_and_fps_flags_update_saved_setup_without_mode(self):
+        machine_config.save_stream_config("1920x1440", 30, {"1920x1440": "gl"})
+        config = self.resolve(self.args(fps=15, grayscale_mode=None))
+        self.assertEqual(config["grayscale_mode"], "gl")
+        self.assertEqual(
+            machine_config.load_stream_setup(),
+            {"resolution": "1920x1440", "fps": 15},
+        )
+        self.assertEqual(
+            machine_config.load_stream_modes_by_resolution(),
+            {"1920x1440": "gl"},
+        )
+
+    def test_legacy_stream_setup_still_resolves_for_old_resolution_only(self):
+        machine_config.save_stream_setup("1920x1440", 30)
+        path = machine_config.CONFIG_PATH
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["stream_setup"]["grayscale_mode"] = "gl"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        config = self.resolve(
+            self.args(res=None, fps=None, grayscale_mode=None)
+        )
+        self.assertEqual(config["grayscale_mode"], "gl")
+        other = self.resolve(
+            self.args(camera_id="0", res="640x480", fps=None, grayscale_mode=None)
+        )
+        self.assertEqual(other["grayscale_mode"], "color")
+
+    def test_invalid_saved_config_raises_config_error(self):
+        path = machine_config.CONFIG_PATH
+        path.write_text(
+            json.dumps({
+                "stream_setup": {"resolution": "1920x1440", "fps": 30},
+                "stream_modes_by_resolution": "gl",
+            }),
+            encoding="utf-8",
+        )
+        with self.assertRaises(argv_config.ConfigError) as caught:
+            self.resolve(self.args(res=None, fps=None, grayscale_mode=None))
+        self.assertIn("stream_modes_by_resolution", str(caught.exception))
 
     def test_marker_area_flag_overrides_and_updates_saved(self):
         machine_config.save_marker_area(210, 297)

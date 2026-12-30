@@ -6,6 +6,8 @@ chance to type the wrong size.  It is saved once to
 ``machine.json`` in the VisionGraph directory and reused; an explicit
 ``--marker-area`` flag always overrides the saved value and updates it.
 The file is local to each machine's checkout and is not committed.
+It also holds the default live stream setup (resolution and requested fps)
+and the benchmarked preferred stream mode for each resolution.
 """
 
 from __future__ import annotations
@@ -111,42 +113,39 @@ def save_camera_id(camera_id, path=None):
 STREAM_GRAYSCALE_MODES = ("color", "mono", "gl")
 
 
-def _normalize_grayscale_mode(mode):
+def normalize_grayscale_mode(mode, context="stream mode"):
     mode = str(mode or "").strip().lower()
     if mode in ("colour", "off"):
         mode = "color"
     if mode not in STREAM_GRAYSCALE_MODES:
-        raise ValueError(
-            "stream_setup grayscale_mode must be one of color, mono, gl"
-        )
+        raise ValueError(f"{context} must be one of color, mono, gl")
     return mode
 
 
-def _validate_stream_setup(resolution, fps, grayscale_mode):
+def _normalize_resolution(resolution, context="stream_setup resolution"):
     if isinstance(resolution, (tuple, list)) and len(resolution) == 2:
         width, height = resolution
     else:
         match = re.fullmatch(r"\s*(\d+)x(\d+)\s*", str(resolution).lower())
         if not match:
-            raise ValueError("stream_setup resolution must look like 960x720")
+            raise ValueError(f"{context} must look like 960x720")
         width, height = match.groups()
     width, height = int(width), int(height)
     if width <= 0 or height <= 0:
-        raise ValueError("stream_setup resolution must be positive")
+        raise ValueError(f"{context} must be positive")
+    return f"{width}x{height}"
+
+
+def _validate_fps(fps):
     fps = float(fps)
     if not math.isfinite(fps) or fps <= 0:
         raise ValueError("stream_setup fps must be positive and finite")
     if fps.is_integer():
         fps = int(fps)
-    return {
-        "resolution": f"{width}x{height}",
-        "fps": fps,
-        "grayscale_mode": _normalize_grayscale_mode(grayscale_mode),
-    }
+    return fps
 
 
-def load_stream_setup(path=None):
-    """Return saved stream setup dict, or None when unset."""
+def _load_stream_payload(path):
     source = CONFIG_PATH if path is None else Path(path)
     try:
         payload = json.loads(source.read_text(encoding="utf-8"))
@@ -156,34 +155,115 @@ def load_stream_setup(path=None):
         raise ValueError(f"Saved machine config is not valid JSON: {source}") from exc
     if not isinstance(payload, dict):
         raise ValueError("Machine config must be a JSON object")
-    setup = payload.get("stream_setup")
-    if setup is None:
-        return None
-    if not isinstance(setup, dict):
-        raise ValueError("stream_setup must be a JSON object")
-    try:
-        return _validate_stream_setup(
-            setup["resolution"], setup["fps"], setup["grayscale_mode"]
-        )
-    except KeyError as exc:
-        raise ValueError(f"stream_setup is missing {exc.args[0]}") from exc
+    return payload
 
 
-def save_stream_setup(resolution, fps, grayscale_mode, path=None):
-    """Persist stream setup, preserving any other saved defaults."""
-    setup = _validate_stream_setup(resolution, fps, grayscale_mode)
-    destination = CONFIG_PATH if path is None else Path(path)
-    payload = {}
+def _existing_payload(destination):
     try:
-        existing = json.loads(destination.read_text(encoding="utf-8"))
-        if isinstance(existing, dict):
-            payload = existing
+        payload = json.loads(destination.read_text(encoding="utf-8"))
+        if isinstance(payload, dict):
+            return payload
     except (OSError, json.JSONDecodeError):
         pass
-    payload["stream_setup"] = setup
+    return {}
+
+
+def _write_payload(payload, destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(
         json.dumps(payload, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
     return destination
+
+
+def _validate_stream_setup(setup):
+    if not isinstance(setup, dict):
+        raise ValueError("stream_setup must be a JSON object")
+    try:
+        resolution = _normalize_resolution(setup["resolution"])
+        fps = _validate_fps(setup["fps"])
+    except KeyError as exc:
+        raise ValueError(f"stream_setup is missing {exc.args[0]}") from exc
+    if "grayscale_mode" in setup:
+        normalize_grayscale_mode(setup["grayscale_mode"])
+    return {"resolution": resolution, "fps": fps}
+
+
+def _validate_stream_modes(modes):
+    if not isinstance(modes, dict):
+        raise ValueError("stream_modes_by_resolution must be a JSON object")
+    validated = {}
+    for resolution, mode in modes.items():
+        key = _normalize_resolution(
+            resolution, "stream_modes_by_resolution resolution"
+        )
+        validated[key] = normalize_grayscale_mode(
+            mode, "stream_modes_by_resolution mode"
+        )
+    return validated
+
+
+def _strip_legacy_mode(payload):
+    setup = payload.get("stream_setup")
+    if isinstance(setup, dict):
+        setup.pop("grayscale_mode", None)
+
+
+def load_stream_setup(path=None):
+    """Return saved {resolution, fps}, or None when unset."""
+    payload = _load_stream_payload(path)
+    if payload is None or payload.get("stream_setup") is None:
+        return None
+    return _validate_stream_setup(payload["stream_setup"])
+
+
+def load_stream_modes_by_resolution(path=None):
+    """Return validated per-resolution modes, migrating legacy stream_setup."""
+    payload = _load_stream_payload(path)
+    if payload is None:
+        return {}
+    modes = payload.get("stream_modes_by_resolution")
+    if modes is not None:
+        return _validate_stream_modes(modes)
+    setup = payload.get("stream_setup")
+    if isinstance(setup, dict) and setup.get("grayscale_mode") is not None:
+        validated = _validate_stream_setup(setup)
+        return {
+            validated["resolution"]: normalize_grayscale_mode(
+                setup["grayscale_mode"]
+            )
+        }
+    return {}
+
+
+def save_stream_setup(resolution, fps, path=None):
+    """Persist default resolution/fps, preserving any other saved defaults."""
+    setup = _validate_stream_setup({"resolution": resolution, "fps": fps})
+    destination = CONFIG_PATH if path is None else Path(path)
+    payload = _existing_payload(destination)
+    payload["stream_setup"] = setup
+    _strip_legacy_mode(payload)
+    return _write_payload(payload, destination)
+
+
+def save_stream_modes_by_resolution(modes, path=None):
+    """Persist per-resolution modes, preserving any other saved defaults."""
+    validated = _validate_stream_modes(modes)
+    destination = CONFIG_PATH if path is None else Path(path)
+    payload = _existing_payload(destination)
+    payload["stream_modes_by_resolution"] = validated
+    _strip_legacy_mode(payload)
+    return _write_payload(payload, destination)
+
+
+def save_stream_config(resolution, fps, modes, path=None):
+    """Validate and persist default stream setup and mode table in one write."""
+    setup = _validate_stream_setup({"resolution": resolution, "fps": fps})
+    validated_modes = _validate_stream_modes(modes)
+    destination = CONFIG_PATH if path is None else Path(path)
+    payload = _existing_payload(destination)
+    payload["stream_setup"] = setup
+    payload["stream_modes_by_resolution"] = validated_modes
+    _strip_legacy_mode(payload)
+    return _write_payload(payload, destination)

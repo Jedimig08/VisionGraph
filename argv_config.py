@@ -84,8 +84,9 @@ def add_arguments(parser, *, marker_area=False, limit=False):
     parser.add_argument(
         "--grayscale-mode",
         choices=["color", "colour", "mono", "gl"],
-        help="CommandHub stream mode: color, mono, or gl "
-        "(default: saved stream_setup, else color)",
+        help="force CommandHub stream mode for this run only: color, mono, "
+        "or gl (default: benchmark mode for --res in "
+        "stream_modes_by_resolution, else color)",
     )
     if marker_area:
         parser.add_argument("--marker-area", help="marker area as WxH in mm, e.g. 600x400")
@@ -138,6 +139,7 @@ def resolve(
 
     try:
         saved_setup = machine_config.load_stream_setup()
+        saved_modes = machine_config.load_stream_modes_by_resolution()
     except (OSError, ValueError) as exc:
         raise ConfigError(
             format_error(argv, "res", f"invalid saved machine config: {exc}")
@@ -180,29 +182,20 @@ def resolve(
     if not math.isfinite(fps) or fps <= 0:
         raise ConfigError(format_error(argv, "fps", "must be a positive finite number"))
 
-    grayscale_mode = getattr(args, "grayscale_mode", None)
-    if not grayscale_mode and saved_setup:
-        grayscale_mode = saved_setup["grayscale_mode"]
-    grayscale_mode = str(grayscale_mode or "color").lower()
-    if grayscale_mode == "colour":
-        grayscale_mode = "color"
-    if grayscale_mode not in machine_config.STREAM_GRAYSCALE_MODES:
-        raise ConfigError(
-            format_error(
-                argv,
-                "grayscale-mode",
-                "must be one of color, mono, gl",
-            )
-        )
-    if (
-        getattr(args, "res", None)
-        or getattr(args, "fps", None) is not None
-        or getattr(args, "grayscale_mode", None)
-    ):
+    forced_mode = getattr(args, "grayscale_mode", None)
+    if forced_mode:
         try:
-            machine_config.save_stream_setup(
-                tuple(resolution), fps, grayscale_mode
+            grayscale_mode = machine_config.normalize_grayscale_mode(
+                forced_mode, "grayscale-mode"
             )
+        except ValueError as exc:
+            raise ConfigError(format_error(argv, "grayscale-mode", str(exc))) from exc
+    else:
+        resolution_key = f"{resolution[0]}x{resolution[1]}"
+        grayscale_mode = saved_modes.get(resolution_key, "color")
+    if getattr(args, "res", None) or getattr(args, "fps", None) is not None:
+        try:
+            machine_config.save_stream_setup(tuple(resolution), fps)
         except OSError:
             pass
 
