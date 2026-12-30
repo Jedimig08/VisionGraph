@@ -68,6 +68,14 @@ class JsonSinkMainTests(unittest.TestCase):
                     return_value="http://hub/stream/2",
                 ),
                 mock.patch.object(
+                    visiongraph.camera_select,
+                    "fetch_camera_stats",
+                    return_value={
+                        "h264Pipeline": "camera2-surface",
+                        "grayscaleMode": "gl",
+                    },
+                ),
+                mock.patch.object(
                     visiongraph.sources, "require_h264_dependencies"
                 ),
                 mock.patch.object(
@@ -119,6 +127,14 @@ class JsonSinkMainTests(unittest.TestCase):
                     return_value="http://hub/stream/2",
                 ),
                 mock.patch.object(
+                    visiongraph.camera_select,
+                    "fetch_camera_stats",
+                    return_value={
+                        "h264Pipeline": "camera2-surface",
+                        "grayscaleMode": "gl",
+                    },
+                ),
+                mock.patch.object(
                     visiongraph.sources, "require_h264_dependencies"
                 ),
                 mock.patch.object(
@@ -154,6 +170,14 @@ class LiveSourceSelectionTests(unittest.TestCase):
                     "stream_url",
                     return_value="http://hub/stream/2",
                 ) as stream_url,
+                mock.patch.object(
+                    visiongraph.camera_select,
+                    "fetch_camera_stats",
+                    return_value={
+                        "h264Pipeline": "camera2-surface",
+                        "grayscaleMode": "gl",
+                    },
+                ),
                 mock.patch.object(
                     visiongraph.sources, "require_h264_dependencies"
                 ) as require,
@@ -239,6 +263,26 @@ class AdaptiveFpsTests(unittest.TestCase):
 
     def test_lowest_rung_is_not_repeated(self):
         self.assertEqual(visiongraph._fps_levels(1), (1.0,))
+
+
+class StatsWarningTests(unittest.TestCase):
+    def test_warn_commandhub_stats_prints_fallback_to_stderr(self):
+        with (
+            mock.patch.object(
+                visiongraph.camera_select,
+                "fetch_camera_stats",
+                return_value={
+                    "h264Pipeline": "camerax",
+                    "grayscaleMode": "off",
+                },
+            ),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            visiongraph._warn_commandhub_stats("gl")
+
+        output = stderr.getvalue()
+        self.assertIn("Warning: CommandHub fell back to CameraX", output)
+        self.assertIn("requested gl", output)
 
 
 class RoiBootstrapTests(unittest.TestCase):

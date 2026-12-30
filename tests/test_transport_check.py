@@ -58,3 +58,24 @@ class CheckModeTests(unittest.TestCase):
             "mismatch",
             tc.verdict_for("gl", 0.0, {"grayscaleMode": "off"}),
         )
+
+    def test_camerax_fallback_flagged_for_h264_modes(self):
+        stats = {"h264Pipeline": "camerax", "grayscaleMode": "gl"}
+        self.assertEqual(
+            tc.verdict_for("gl", 0.0, stats),
+            "gray ok; CameraX fallback",
+        )
+        self.assertEqual(
+            tc.verdict_for(
+                "colour",
+                12.0,
+                {"h264Pipeline": "camerax", "grayscaleMode": "off"},
+            ),
+            "colour ok; CameraX fallback",
+        )
+
+    def test_raw_camerax_pipeline_is_not_fallback_warning(self):
+        self.assertEqual(
+            tc.verdict_for("raw", 0.0, {"h264Pipeline": "camerax"}),
+            "raw ok",
+        )

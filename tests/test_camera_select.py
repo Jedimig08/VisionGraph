@@ -201,5 +201,57 @@ class H264UrlTests(unittest.TestCase):
         self.assertIn("bitrate=32400000", url)
 
 
+class StatsWarningTests(unittest.TestCase):
+    def test_camera2_matching_mode_has_no_warnings(self):
+        self.assertEqual(
+            camera_select.stats_warnings(
+                {"h264Pipeline": "camera2-surface", "grayscaleMode": "gl"},
+                "gl",
+            ),
+            [],
+        )
+
+    def test_camerax_fallback_and_mode_mismatch_warn(self):
+        warnings = camera_select.stats_warnings(
+            {"h264Pipeline": "camerax", "grayscaleMode": "off"},
+            "mono",
+        )
+        self.assertEqual(len(warnings), 2)
+        self.assertIn("CameraX", warnings[0])
+        self.assertIn("requested mono", warnings[1])
+        self.assertIn("stats report off", warnings[1])
+
+    def test_colour_expects_stats_off(self):
+        self.assertEqual(
+            camera_select.stats_warnings(
+                {"h264Pipeline": "camera2-surface", "grayscaleMode": "off"},
+                "colour",
+            ),
+            [],
+        )
+
+    def test_unavailable_stats_warns_unless_suppressed(self):
+        self.assertIn("unavailable", camera_select.stats_warnings({}, "gl")[0])
+        self.assertEqual(
+            camera_select.stats_warnings({}, "gl", warn_unavailable=False),
+            [],
+        )
+
+    def test_fetch_camera_stats_failure_returns_empty(self):
+        with (
+            mock.patch.object(
+                camera_select.discovery,
+                "app_url",
+                return_value="http://hub.local:8080",
+            ),
+            mock.patch.object(
+                camera_select.urllib.request,
+                "urlopen",
+                side_effect=urllib.error.URLError("down"),
+            ),
+        ):
+            self.assertEqual(camera_select.fetch_camera_stats(), {})
+
+
 if __name__ == "__main__":
     unittest.main()

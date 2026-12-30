@@ -16,6 +16,7 @@ import time
 import urllib.parse
 import urllib.request
 
+import camera_select
 import machine_config
 import sources
 from corner_capture import MAX_GRAY_SPREAD, channel_spread
@@ -98,16 +99,25 @@ def check_mode(mode, url, seconds=10.0, source_factory=None,
 
 
 def verdict_for(mode, spread, stats):
-    if mode in ("mono", "gl"):
-        if spread is not None and spread > MAX_GRAY_SPREAD:
-            return f"NOT GRAY (spread {spread:.1f})"
-        reported = stats.get("grayscaleMode")
-        if reported and reported != mode:
-            return f"mode mismatch: stats={reported}"
-        return "gray ok"
     if mode == "raw":
         return "raw ok"
-    return "colour ok"
+
+    warnings = camera_select.stats_warnings(
+        stats,
+        "color" if mode == "colour" else mode,
+        warn_unavailable=False,
+    )
+    fallback = [w for w in warnings if "CameraX" in w]
+    suffix = "; CameraX fallback" if fallback else ""
+
+    if mode in ("mono", "gl"):
+        if spread is not None and spread > MAX_GRAY_SPREAD:
+            return f"NOT GRAY (spread {spread:.1f}){suffix}"
+        reported = stats.get("grayscaleMode")
+        if reported and reported != mode:
+            return f"mode mismatch: stats={reported}{suffix}"
+        return f"gray ok{suffix}"
+    return f"colour ok{suffix}"
 
 
 def main(argv=None):

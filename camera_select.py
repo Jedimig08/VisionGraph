@@ -44,6 +44,51 @@ def _fetch_cameras(url):
         return json.load(response)
 
 
+def fetch_camera_stats(timeout=2.0):
+    """Return CommandHub camera stats, or {} when they cannot be read."""
+    try:
+        with urllib.request.urlopen(
+            discovery.app_url().rstrip("/") + "/api/camera/stats",
+            timeout=timeout,
+        ) as response:
+            stats = json.load(response)
+    except Exception:
+        return {}
+    return stats if isinstance(stats, dict) else {}
+
+
+def stats_warnings(stats, grayscale_mode="color", warn_unavailable=True):
+    """Warnings for silent CommandHub fallback or grayscale-mode mismatch."""
+    stats = stats or {}
+    if not stats:
+        if warn_unavailable:
+            return [
+                "CommandHub stats unavailable; cannot verify Camera2 "
+                "pipeline or grayscale mode"
+            ]
+        return []
+
+    warnings = []
+    pipeline = str(stats.get("h264Pipeline") or "")
+    if "camerax" in pipeline.lower():
+        warnings.append(
+            f"CommandHub fell back to CameraX pipeline ({pipeline}); "
+            "Camera2 locks/mode may not apply"
+        )
+
+    mode = str(grayscale_mode or "color").lower()
+    if mode == "colour":
+        mode = "color"
+    expected = {"color": "off", "mono": "mono", "gl": "gl"}.get(mode)
+    reported = stats.get("grayscaleMode")
+    if expected is not None and reported and reported != expected:
+        warnings.append(
+            f"CommandHub grayscale mode mismatch: requested {mode}, "
+            f"stats report {reported}"
+        )
+    return warnings
+
+
 def get_cameras():
     """Return the list of CameraInfo dicts reported by the CommandHub."""
     discovery.choose_hub()

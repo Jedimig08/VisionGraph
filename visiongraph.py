@@ -185,6 +185,13 @@ def _source_now(source):
     return float(value) if value is not None else time.monotonic()
 
 
+def _warn_commandhub_stats(grayscale_mode):
+    """Print stats warnings once the H.264 stream is actually delivering."""
+    stats = camera_select.fetch_camera_stats()
+    for warning in camera_select.stats_warnings(stats, grayscale_mode):
+        print(f"Warning: {warning}", file=sys.stderr)
+
+
 def _make_sink(args, pipe, marker_area, working_area, reset):
     if args.sink == "json":
         import json_sink
@@ -252,8 +259,10 @@ def _run_roi_bootstrap(
     marker_area,
     working_area,
     stop,
+    on_first_frame=None,
 ):
     started = _source_now(source)
+    first_frame_seen = False
     last_status = started - ROI_STATUS_SECONDS
     print("Waiting for geometric calibration and ArUco carriage confirmation...")
     while not stop["requested"]:
@@ -264,6 +273,10 @@ def _run_roi_bootstrap(
                 file=sys.stderr,
             )
             return False
+        if not first_frame_seen:
+            first_frame_seen = True
+            if on_first_frame is not None:
+                on_first_frame()
         now = _source_now(source)
         elapsed = now - started
         if elapsed >= ROI_BOOTSTRAP_SECONDS:
@@ -319,6 +332,7 @@ def main(argv=None):
     marker_height = config["marker_height"]
     marker_area = (marker_width, marker_height)
     working_area = config.get("area")
+    grayscale_mode = config.get("grayscale_mode", "color")
 
     if args.source == "video":
         if not args.video:
@@ -358,7 +372,6 @@ def main(argv=None):
     else:
         width, height = config["resolution"]
         requested_fps = config["fps"]
-        grayscale_mode = config.get("grayscale_mode", "color")
         if args.source == "h264":
             try:
                 stream_url = camera_select.h264_url(
@@ -434,6 +447,14 @@ def main(argv=None):
             "to publish the overlay to the browser debug stream."
         )
 
+    stats_checked = {"done": False}
+
+    def check_stats_once():
+        if stats_checked["done"] or args.source != "h264":
+            return
+        stats_checked["done"] = True
+        _warn_commandhub_stats(grayscale_mode)
+
     try:
         if args.roi_detection:
             bootstrapped = _run_roi_bootstrap(
@@ -445,6 +466,7 @@ def main(argv=None):
                 marker_area,
                 working_area,
                 stop,
+                on_first_frame=check_stats_once,
             )
             if bootstrapped is False:
                 raise SystemExit(1)
@@ -454,6 +476,7 @@ def main(argv=None):
             frame = source.read()
             if frame is None:
                 break
+            check_stats_once()
             if args.source == "video":
                 pipeline_now = _source_now(source)
                 stream_fps = getattr(source, "fps", None)
