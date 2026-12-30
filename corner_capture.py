@@ -119,12 +119,7 @@ def cell_url(hub_url, camera_id, cell, fps):
     resolution = corner_session.format_resolution(cell.resolution)
     if cell.transport == "raw":
         path = f"{base}/gray-ws/{urllib.parse.quote(str(camera_id), safe='')}"
-        # Workaround, delete when CommandHub is fixed: startH264Camera
-        # does not update activeGrayscale/activeRawGray, so a raw request
-        # at the same res/fps as the running H.264 stream thinks raw is
-        # already active and never switches (zero frames, 2026-12-29).
-        # fps-1 mismatches the stale state and forces the switch.
-        query = {"res": resolution, "fps": max(1, int(fps) - 1)}
+        query = {"res": resolution, "fps": int(fps)}
     else:
         path = f"{base}/h264-ws/{urllib.parse.quote(str(camera_id), safe='')}"
         query = {
@@ -133,7 +128,7 @@ def cell_url(hub_url, camera_id, cell, fps):
             "bitrate": cell.bitrate_bps,
         }
         if cell.transport == "h264-gray":
-            query["grayscale"] = "true"
+            query["grayscale"] = "gl"
     return urllib.parse.urlunsplit(
         (scheme, netloc, path, urllib.parse.urlencode(query), "")
     )

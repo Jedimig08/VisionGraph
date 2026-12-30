@@ -145,7 +145,7 @@ class CaptureSessionTests(unittest.TestCase):
             self.assertEqual(raw["frame_bytes"], 640 * 480)
             gray = next(s for s in sidecars if s["transport"] == "h264-gray")
             self.assertTrue(gray["grayscale"])
-            self.assertIn("grayscale=true", connect.urls[2])
+            self.assertIn("grayscale=gl", connect.urls[2])
             self.assertIn("/gray-ws/2", connect.urls[0])
             session = corner_session.load_session(session_dir)
             self.assertEqual(session["status"], "complete")
@@ -361,8 +361,7 @@ class ConnectionRetryTests(unittest.TestCase):
     def collect_raw(self, connect, clock, sleeps):
         kept = []
         return corner_capture.collect(
-            # fps-1: CommandHub stale-state workaround, see cell_url.
-            "ws://127.0.0.1:8080/gray-ws/2?res=640x480&fps=29",
+            "ws://127.0.0.1:8080/gray-ws/2?res=640x480&fps=30",
             connect=connect, clock=clock, warmup_seconds=1.0,
             seconds=1.0, is_frame=lambda data: True,
             on_message=lambda data, is_kept: kept.append(data) if is_kept else None,
@@ -537,11 +536,10 @@ class CliTests(unittest.TestCase):
         raw = corner_session.smoke_test_cells()[0]
         self.assertEqual(
             corner_capture.cell_url("http://127.0.0.1:8080", "2", raw, 30),
-            # fps-1: CommandHub stale-state workaround, see cell_url.
-            "ws://127.0.0.1:8080/gray-ws/2?res=640x480&fps=29",
+            "ws://127.0.0.1:8080/gray-ws/2?res=640x480&fps=30",
         )
         gray = corner_session.smoke_test_cells()[2]
-        self.assertIn("grayscale=true",
+        self.assertIn("grayscale=gl",
                       corner_capture.cell_url("http://127.0.0.1:8080",
                                               "2", gray, 30))
 
