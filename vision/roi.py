@@ -28,7 +28,7 @@ class RoiConfig:
             or float(self.marker_size_ratio) <= 0
         ):
             raise ValueError("Marker size ratio must be positive and finite")
-        if bool(self.enabled) and not (bool(self.geometric_detection)):
+        if bool(self.enabled):
             object.__setattr__(self, "geometric_detection", True)
 
 
