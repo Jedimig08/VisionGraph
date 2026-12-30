@@ -1,16 +1,44 @@
 # Camera Transport Findings: Raw Y vs H.264 Colour vs H.264 Grayscale
 
-> **CORRECTION (2026-12-29 evening): the "H.264 grayscale" stream was
-> never grayscale.** CommandHub sets Camera2
-> `CONTROL_EFFECT_MODE_MONO`, but the Galaxy S20 FE camera HAL silently
-> ignores it and keeps sending colour. Verified 2026-12-29: colour
-> stream channel spread mean 47.0, `grayscale=true` stream mean 48.0
-> (true gray = 0). Every colour-vs-gray comparison below compared
-> colour with colour; all grayscale conclusions are void, including
-> "grayscale saves nothing" and the colourful-scene bandwidth test.
-> H.264-vs-raw results, bitrate/quality saturation, fps and step
-> numbers remain valid as colour measurements. Whether a real
-> grayscale H.264 stream would save bandwidth is unmeasured.
+> **UPDATE (2026-12-30): real grayscale now measured, conclusions
+> superseded where they conflict.** CommandHub is Camera2-primary
+> with CameraX fallback only (pushed `7d2477f`), AE/AF/AWB settle
+> then lock, HAL noise reduction/edge enhancement/stabilisation off.
+> Two grayscale modes: `grayscale=true`/`mono` = Camera2 mono
+> effect, camera -> encoder directly; `grayscale=gl` = GL shader,
+> camera -> SurfaceTexture -> GLES luminance -> encoder.
+> Verified with VisionGraph `transport_check.py` (decoded fps +
+> channel spread; real gray spread 0):
+>
+> | Phone | colour | mono | gl | raw |
+> |---|---:|---:|---:|---:|
+> | Galaxy 960x720 | 30.8 fps, spread 18.5 | 30.4, spread 18.2 NOT GRAY | 30.5, spread 0 | 8.2 |
+> | TCL 1280x720 | 19.2, spread 7.2 | 19.4, spread 0 gray | 9.8, spread 0 | 9.8 |
+>
+> Mono works on TCL (advertises no mono support) and does nothing
+> on Galaxy (advertises mono). GL gray is real everywhere but TCL's
+> GPU/HAL SurfaceTexture path caps ~9.8 fps at any resolution.
+> Recommendation: TCL mono, Galaxy GL. Camera2 colour roughly
+> doubles CameraX colour on TCL (~19 vs ~8-11 fps) because frames
+> go camera -> encoder surface with no CPU copy.
+>
+> Low-bitrate corner run (2026-12-30, still scene, proper
+> corner_capture/analyze): GL gray Y closer to raw than colour Y
+> at 960x720 (offset-corrected PSNR ~31.9 vs ~29.2 dB) and
+> 4000x3000 (~29.8-32.3 vs ~28.3-29.3), edge error lower
+> everywhere; precision flat 0.5-3 Mbps configured at 960x720
+> (encoder floor ~1.3-1.6 Mbps actual), 4000x3000 gray keeps
+> gaining to 3 Mbps. Motion untested. Gray has a larger systematic
+> offset vs raw (~-5.3 vs ~-3 levels): calibrate and run in the
+> same mode.
+>
+> TCL background-load evaluate (dark and torch-lit): GL gray load
+> step lower than colour load, but gray delivered ~8.8 fps vs
+> colour ~11-13, so not an equal-frame-rate comparison. With mono
+> at full fps on TCL this tradeoff is moot there.
+>
+> Still open: motion quality, TCL GL orientation check, gray live
+> default per phone, stats fallback warning in VisionGraph.
 
 Date: 2026-12-28/29
 Device: Galaxy S20 FE 5G (SM-G781B), camera 2 (UltraWide), CommandHub
@@ -26,9 +54,9 @@ Plan and session log: `~/workspace/corner-deviation-plan.md`.
 Raw Y transport is not viable as the live transport. It stays in
 CommandHub as a measuring/debugging instrument (Miguel, 2026-12-29). H.264 is the
 transport at every resolution, on strong and weak phones alike.
-Colour vs grayscale H.264 was never actually measured (see correction
-above); whether real grayscale saves bandwidth at equal precision is
-open. Tracking detection is fast
+Colour vs grayscale H.264 has since been measured (see 2026-12-30
+update above): GL gray Y is closer to raw than colour Y, mono is
+real gray on TCL only. Tracking detection is fast
 (~5 ms); bootstrap detection is the bottleneck above 960x720 and needs
 a downscaled-search redesign.
 
