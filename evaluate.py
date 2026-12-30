@@ -633,11 +633,15 @@ class BackgroundLoad:
                     continue
                 self.frames += 1
                 self.bytes += int(getattr(frame, "nbytes", 0))
-                if self.frames == 30 and getattr(frame, "ndim", 0) == 3:
+                if self.frames % 30 == 0 and getattr(frame, "ndim", 0) == 3:
                     import numpy as np
-                    self.spread_mean = float(np.abs(
+                    spread = float(np.abs(
                         frame.astype(int)[:, :, 0] - frame.astype(int)[:, :, 2]
                     ).mean())
+                    # keep worst observed: catches a mid-run switch
+                    # from gray to colour that frame 30 alone would miss
+                    if self.spread_mean is None or spread > self.spread_mean:
+                        self.spread_mean = spread
         except Exception as exc:  # recorded, condition invalidated
             self.error = str(exc)
 
@@ -690,7 +694,7 @@ class BackgroundLoad:
             "kind": self.kind,
             "frames": self.frames,
             "fps": (self.frames / elapsed) if elapsed > 0 else 0.0,
-            "mbps": (self.bytes * 8 / elapsed / 1e6) if elapsed > 0 else 0.0,
+            "decoded_mbps": (self.bytes * 8 / elapsed / 1e6) if elapsed > 0 else 0.0,
             "spread_mean": self.spread_mean,
             "valid": valid,
             "invalid_reasons": reasons,
@@ -1554,50 +1558,59 @@ def main(argv=None):
     install_instrumentation(recorder)
     rows = []
     try:
-      for load_kind in (args.background_load or ["none"]):
-        load = BackgroundLoad(
-            load_kind,
-            hub_url or args.hub_url,
-            args.background_load_camera or args.camera_id or camera_id,
-            resolution=args.background_load_res,
-            bitrate=args.background_load_bitrate,
-        ).start()
-        load.wait_ready()
-        try:
-          with tempfile.TemporaryDirectory(prefix="visiongraph_benchmark_") as tmp:
-            condition_rows = run_matrix(
-                runs,
-                camera_id=camera_id,
-                marker_area=args.marker_area,
-                writer=writer,
-                recorder=recorder,
-                ui=ui,
-                workdir=Path(tmp),
-                hub_url=hub_url,
-                source=args.source,
-                bitrate=args.bitrate,
-                verdict=not args.live,
-                min_coverage=args.min_coverage,
-                measure_video_seconds=(
-                    float("inf")
-                    if args.full_video
-                    else args.measure_video_seconds
-                ),
-                grayscale=args.gray,
-            )
-        finally:
-            summary = load.stop()
-            for row in condition_rows:
-                row["background_load"] = load_kind
-            rows.extend(condition_rows)
-            print(
-                f"background load {summary['kind']}: "
-                f"{summary['frames']} frames, {summary['fps']:.1f} fps, "
-                f"valid={summary['valid']}"
-                + ("" if summary["valid"] else
-                   " INVALID: " + "; ".join(summary["invalid_reasons"])),
-                flush=True,
-            )
+        for load_kind in (args.background_load or ["none"]):
+            load = BackgroundLoad(
+                load_kind,
+                hub_url or args.hub_url,
+                args.background_load_camera or args.camera_id or camera_id,
+                resolution=args.background_load_res,
+                bitrate=args.background_load_bitrate,
+            ).start()
+            condition_rows = []
+            try:
+                if not load.wait_ready():
+                    print(
+                        f"background load {load_kind}: not ready, "
+                        "condition skipped",
+                        flush=True,
+                    )
+                    continue
+                with tempfile.TemporaryDirectory(
+                    prefix="visiongraph_benchmark_"
+                ) as tmp:
+                    condition_rows = run_matrix(
+                        runs,
+                        camera_id=camera_id,
+                        marker_area=args.marker_area,
+                        writer=writer,
+                        recorder=recorder,
+                        ui=ui,
+                        workdir=Path(tmp),
+                        hub_url=hub_url,
+                        source=args.source,
+                        bitrate=args.bitrate,
+                        verdict=not args.live,
+                        min_coverage=args.min_coverage,
+                        measure_video_seconds=(
+                            float("inf")
+                            if args.full_video
+                            else args.measure_video_seconds
+                        ),
+                        grayscale=args.gray,
+                    )
+            finally:
+                summary = load.stop()
+                for row in condition_rows:
+                    row["background_load"] = load_kind
+                rows.extend(condition_rows)
+                print(
+                    f"background load {summary['kind']}: "
+                    f"{summary['frames']} frames, {summary['fps']:.1f} fps, "
+                    f"valid={summary['valid']}"
+                    + ("" if summary["valid"] else
+                       " INVALID: " + "; ".join(summary["invalid_reasons"])),
+                    flush=True,
+                )
     finally:
         uninstall_instrumentation()
         writer.close()
