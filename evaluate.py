@@ -1553,7 +1553,6 @@ def main(argv=None):
 
     install_instrumentation(recorder)
     rows = []
-    load_summaries = []
     try:
       for load_kind in (args.background_load or ["none"]):
         load = BackgroundLoad(
@@ -1588,7 +1587,6 @@ def main(argv=None):
             )
         finally:
             summary = load.stop()
-            load_summaries.append(summary)
             for row in condition_rows:
                 row["background_load"] = load_kind
             rows.extend(condition_rows)
