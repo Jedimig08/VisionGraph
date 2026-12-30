@@ -259,10 +259,10 @@ def build_parser():
     parser.add_argument(
         "--background-load",
         nargs="+",
-        choices=["none", "color", "gray", "raw", "mjpeg"],
+        choices=["none", "color", "mono", "gl", "raw", "mjpeg"],
         default=["none"],
         metavar="LOAD",
-        help="background CommandHub transport load while replaying clips; repeat conditions to compare (default none)",
+        help="background CommandHub transport load while replaying clips; mono and gl are separate grayscale modes (no gray alias); repeat conditions to compare (default none)",
     )
     parser.add_argument(
         "--background-load-res",

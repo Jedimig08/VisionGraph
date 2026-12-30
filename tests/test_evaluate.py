@@ -1039,32 +1039,43 @@ class BackgroundLoadTests(unittest.TestCase):
                 pass
         return Fake()
 
-    def test_gray_load_verified_by_spread(self):
+    def test_gl_load_verified_by_spread(self):
         import numpy as np
-        gray = np.full((10, 10), 100, np.uint8)
+        gray = np.full((10, 10, 3), 100, np.uint8)
         load = benchmark.BackgroundLoad(
-            "gray", "http://127.0.0.1:8080", "2",
+            "gl", "http://127.0.0.1:8080", "2",
             source_factory=lambda url: self._fake_source([gray] * 40),
         ).start()
         import time as _time
         _time.sleep(0.2)
         summary = load.stop()
         self.assertTrue(summary["valid"])
+        self.assertEqual(summary["kind"], "gl")
+        self.assertEqual(summary["spread_mean"], 0.0)
         self.assertGreaterEqual(summary["frames"], 30)
 
-    def test_color_frames_invalidate_gray_load(self):
+    def test_color_frames_invalidate_mono_load(self):
         import numpy as np
         color = np.zeros((10, 10, 3), np.uint8)
         color[:, :, 0] = 200
         load = benchmark.BackgroundLoad(
-            "gray", "http://127.0.0.1:8080", "2",
+            "mono", "http://127.0.0.1:8080", "2",
             source_factory=lambda url: self._fake_source([color] * 40),
         ).start()
         import time as _time
         _time.sleep(0.2)
         summary = load.stop()
         self.assertFalse(summary["valid"])
-        self.assertIn("not gray", summary["invalid_reasons"][0])
+        self.assertIn("mono load not gray", summary["invalid_reasons"][0])
+
+    def test_gray_alias_removed(self):
+        with self.assertRaisesRegex(ValueError, "mono/gl, not gray"):
+            benchmark.BackgroundLoad("gray", "http://h:8080", "2")
+        import contextlib
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                benchmark.build_parser().parse_args(
+                    ["--background-load", "gray"])
 
     def test_none_load_is_valid_and_idle(self):
         load = benchmark.BackgroundLoad("none", None, "2").start()
@@ -1073,8 +1084,12 @@ class BackgroundLoadTests(unittest.TestCase):
         self.assertEqual(summary["frames"], 0)
 
     def test_load_urls(self):
-        gray = benchmark.BackgroundLoad("gray", "http://h:8080", "2")
-        self.assertIn("grayscale=true", gray.url())
+        gl = benchmark.BackgroundLoad("gl", "http://h:8080", "2")
+        self.assertIn("grayscale=gl", gl.url())
+        mono = benchmark.BackgroundLoad("mono", "http://h:8080", "2")
+        self.assertIn("grayscale=mono", mono.url())
+        self.assertNotIn("grayscale=true", mono.url())
+        self.assertNotIn("grayscale=true", gl.url())
         color = benchmark.BackgroundLoad("color", "http://h:8080", "2")
         self.assertNotIn("grayscale", color.url())
         raw = benchmark.BackgroundLoad("raw", "http://h:8080", "2")

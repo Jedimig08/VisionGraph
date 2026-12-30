@@ -15,14 +15,26 @@ class BackgroundLoad:
 
     Detection replays a recorded clip (real markers, real step time)
     while this consumes and decodes a live transport stream, so the
-    measured step includes genuine SoC contention.  Gray loads are
+    measured step includes genuine SoC contention.  Mono/GL loads are
     verified by channel spread; a load that is not actually gray, or
     that stalls, invalidates its condition instead of silently
     comparing the wrong thing.
     """
 
+    # H.264 grayscale modes are named explicitly: mono (Camera2 mono
+    # effect; real gray on TCL, fake on Galaxy) and gl (GL shader;
+    # real gray on both).  There is no "gray" alias: CommandHub's
+    # grayscale=true means mono, so requesting it implicitly would
+    # silently measure fake gray on Galaxy.
+    KINDS = ("none", "color", "mono", "gl", "raw", "mjpeg")
+
     def __init__(self, kind, hub_url, camera_id, resolution="1280x720",
                  bitrate=8_000_000, source_factory=None):
+        if kind not in self.KINDS:
+            raise ValueError(
+                f"unknown background load {kind!r}; use one of "
+                f"{', '.join(self.KINDS)} (mono/gl, not gray)"
+            )
         self.kind = kind
         self.hub_url = (hub_url or "http://127.0.0.1:8080").rstrip("/")
         self.camera_id = str(camera_id)
@@ -44,11 +56,15 @@ class BackgroundLoad:
         if self.kind == "raw":
             return f"{base}/gray-ws/{self.camera_id}?res={self.resolution}&fps=30"
         if self.kind == "mjpeg":
-            gray = "&grayscale=true"
-            return f"{base}/mjpeg-ws/{self.camera_id}?res={self.resolution}&fps=30{gray}"
-        gray = "&grayscale=true" if self.kind == "gray" else ""
+            # MJPEG endpoint takes a boolean, unlike H.264 mono/gl;
+            # its grayscale=true neutralises chroma and is real gray.
+            return (f"{base}/mjpeg-ws/{self.camera_id}"
+                    f"?res={self.resolution}&fps=30&grayscale=true")
+        grayscale = (
+            f"&grayscale={self.kind}" if self.kind in ("mono", "gl") else ""
+        )
         return (f"{base}/h264-ws/{self.camera_id}?res={self.resolution}"
-                f"&fps=30&bitrate={self.bitrate}{gray}")
+                f"&fps=30&bitrate={self.bitrate}{grayscale}")
 
     def _open(self):
         if self._factory is not None:
@@ -57,11 +73,9 @@ class BackgroundLoad:
             return sources.RawGrayWebSocketSource(self.url())
         if self.kind == "mjpeg":
             return sources.MjpegSource(self.url(), grayscale=True)
-        # colour load decodes full colour; gray load decodes Y only,
-        # matching how VisionGraph would consume each transport.
-        return sources.h264_source(
-            self.url(), grayscale=(self.kind == "gray")
-        )
+        # Decode colour for every H.264 load so mono/gl spread can
+        # actually be verified; Y-only decode would hide fake gray.
+        return sources.h264_source(self.url(), grayscale=False)
 
     def start(self):
         if self.kind == "none":
@@ -134,12 +148,19 @@ class BackgroundLoad:
             if self.frames < 30:
                 valid = False
                 reasons.append(f"load stalled: {self.frames} frames")
-            if self.kind == "gray" and self.spread_mean is not None \
-                    and self.spread_mean > 1.0:
-                valid = False
-                reasons.append(
-                    f"gray load not gray: spread {self.spread_mean:.1f}"
-                )
+            if self.kind in ("mono", "gl"):
+                if self.spread_mean is None:
+                    if self.frames >= 30:
+                        valid = False
+                        reasons.append(
+                            f"{self.kind} load gray spread not measured"
+                        )
+                elif self.spread_mean > 1.0:
+                    valid = False
+                    reasons.append(
+                        f"{self.kind} load not gray: "
+                        f"spread {self.spread_mean:.1f}"
+                    )
         return {
             "kind": self.kind,
             "frames": self.frames,
