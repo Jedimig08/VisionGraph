@@ -25,6 +25,7 @@ import cv2
 
 import argv_config
 import camera_select
+import corner_capture
 import discovery
 from h264_utils import DEFAULT_PHONE_DIR, DEFAULT_PHONE_HOST, PHONE_RESULT_PREFIX, PhoneRecordError
 import setup_config
@@ -418,7 +419,105 @@ def record(args):
     return 0
 
 
+# --- corner sessions (moved from corner_capture CLI) ---
+# --- CLI ----------------------------------------------------------------------
+
+def _add_corner_common(parser):
+    parser.add_argument("--hub-url", default=corner_capture.DEFAULT_HUB_URL,
+                        help="CommandHub base URL (default %(default)s)")
+    parser.add_argument("--camera-id", default=None,
+                        help="CommandHub camera id (default: saved machine config)")
+    parser.add_argument("--device-name", default="galaxy",
+                        help="device name for filenames (default %(default)s)")
+    parser.add_argument("--video-dir", default="videos",
+                        help="videos folder (default %(default)s)")
+    parser.add_argument("--fps", type=int, default=30,
+                        help="requested fps (default %(default)s)")
+    parser.add_argument("--warmup-seconds", type=float, default=1.0,
+                        help="discard this much stream first (default %(default)s)")
+    parser.add_argument("--seconds", type=float, default=None,
+                        help="record seconds per cell (quality 5, sustained 60)")
+    parser.add_argument("--cooldown-seconds", type=float, default=60.0,
+                        help="sustained cooldown between runs (default %(default)s)")
+    parser.add_argument("--group-cooldown-seconds", type=float, default=60.0,
+                        help="cooldown before the last resolution group")
+    parser.add_argument("--resolutions", default=None,
+                        help="comma-separated subset, e.g. 640x480,960x720")
+    parser.add_argument("--bitrates", default=None,
+                        help="comma-separated Mbps subset, e.g. 2,4,8")
+    parser.add_argument("--marker-area", default=None,
+                        help="board size WxH mm; required for sustained "
+                             "(VisionPipeline step), optional otherwise, "
+                             "stored in session")
+    parser.add_argument("--session-dir", default=None,
+                        help="resume this existing session folder")
+    parser.add_argument("--idle-timeout", type=float, default=10.0,
+                        help="fail a cell after this long without data")
+    parser.add_argument("--reverse-order", action="store_true",
+                        help="quality: flip bitrate/transport order per "
+                             "group (second pass cancels order drift)")
+    parser.add_argument("--no-marker-check", action="store_true",
+                        help="skip the per-group marker bootstrap check")
+
+
+def build_corner_parser():
+    parser = argparse.ArgumentParser(
+        description="Capture corner-deviation test sessions from CommandHub."
+    )
+    subparsers = parser.add_subparsers(dest="kind", required=True)
+    for kind, help_text in (
+        ("quality", "55 quality captures + 5 raw drift repeats"),
+        ("sustained", "15 sustained fps runs, stats JSON only"),
+        ("smoke-test", "one cell per transport at 640x480 + raw 4000x3000"),
+    ):
+        sub = subparsers.add_parser(kind, help=help_text)
+        _add_corner_common(sub)
+    return parser
+
+
+def run_corner(argv=None, **deps):
+    parser = build_corner_parser()
+    args = parser.parse_args(argv)
+    if not args.camera_id:
+        import machine_config as _mc
+        args.camera_id = _mc.load_camera_id()
+    if not args.camera_id:
+        parser.error("--camera-id is required (no saved camera in machine config)")
+    if args.fps <= 0:
+        parser.error("--fps must be positive")
+    try:
+        corner_capture.corner_session.parse_resolutions(args.resolutions)
+        corner_capture.corner_session.parse_bitrates(args.bitrates)
+        corner_capture.corner_session.parse_marker_area(args.marker_area)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    def request_stop(_signum, _frame):
+        raise KeyboardInterrupt
+
+    try:
+        signal.signal(signal.SIGTERM, request_stop)
+    except (ValueError, OSError):
+        pass
+    try:
+        summary = corner_capture.run_session(args, args.kind, **deps)
+    except corner_capture.CaptureError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"{summary['status']}: {summary['completed']} captured, "
+        f"{summary['failed']} failed, {summary['skipped']} skipped "
+        f"({summary['session_dir']})"
+    )
+    return 0 if summary["status"] == "complete" else 1
+
+
+
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--corner" in argv:
+        argv.remove("--corner")
+        return run_corner(argv)
     parser = build_parser()
     args = parser.parse_args(argv)
     _validate_numbers(parser, args)

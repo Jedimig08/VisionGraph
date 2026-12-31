@@ -24,6 +24,21 @@ from pathlib import Path
 import corner_session
 import machine_config
 import h264_utils
+from h264_utils import CollectStats, _StreamEnded, _split_annex_b, channel_spread, record_stream  # noqa: F401
+def collect(url, **kwargs):
+    """Corner mode of the one recorder (h264_utils.record_stream)."""
+    kwargs.setdefault("corner_mode", True)
+    try:
+        return record_stream(url, **kwargs)
+    except h264_utils.PhoneRecordError as exc:
+        raise CaptureError(str(exc)) from exc
+from h264_utils import _H264Recorder as _BaseH264Recorder
+class _H264Recorder(_BaseH264Recorder):
+    def __call__(self, data, kept_by_time):
+        try:
+            return super().__call__(data, kept_by_time)
+        except h264_utils.PhoneRecordError as exc:
+            raise CaptureError(str(exc)) from exc
 import state_store
 from corner_session import Cell
 
@@ -47,23 +62,6 @@ MAX_GRAY_SPREAD = 2.0
 class CaptureError(RuntimeError):
     """A capture cell or session problem."""
 
-
-@dataclass
-class CollectStats:
-    messages: int = 0
-    bytes_written: int = 0
-    frame_times: list = field(default_factory=list)
-    discarded_messages: int = 0
-    elapsed: float = 0.0
-    interrupted: bool = False
-    connection_attempts: int = 0
-
-
-class _StreamEnded(CaptureError):
-    """Stream closed/timed out; retryable only before kept frames."""
-
-
-# --- best-effort device state (never fails a capture) ---------------------
 
 def thermal_snapshot():
     """Read /sys/class/thermal zones; None where unavailable."""
@@ -213,120 +211,6 @@ def _default_connect(url, max_size, open_timeout):
     return h264_utils._open_websocket(url, max_size, open_timeout)
 
 
-def collect(url, *, connect, clock, warmup_seconds, seconds, is_frame,
-            on_message, min_frames=0, max_seconds=None,
-            stop_at_min_frames=False, idle_timeout=10.0, sleep=time.sleep,
-            connect_attempts=CONNECT_ATTEMPTS,
-            retry_delays=CONNECT_RETRY_DELAYS, transform=None):
-    """Receive messages, discarding warmup, until the cell is satisfied.
-
-    Stops at ``seconds`` of kept data once ``min_frames`` frames arrived,
-    or at ``max_seconds`` regardless. ``on_message(data, kept)`` may raise
-    CaptureError to fail the cell (raw length validation lives there).
-    ``transform(data, kept_by_time) -> (kept, payload)`` may further gate
-    or rewrite messages (H.264 SPS/PPS + first-IDR gating lives there);
-    stats count only the payload actually kept. A transform with a
-    ``reset()`` method is reset before each connection attempt.
-
-    A stream that closes/errors before any kept frame is retried with
-    backoff (CommandHub pipeline-switch race, smoke test 2026-12-28);
-    each attempt gets a fresh warmup/recording window. A failure after
-    kept frames exist is never restarted here: it fails the cell under
-    the session retry-once rules, so a partial recording is not silently
-    replaced by a different capture.
-    """
-    stats = CollectStats()
-    overall_started = float(clock())
-    try:
-        for attempt in range(1, int(connect_attempts) + 1):
-            stats.connection_attempts = attempt
-            reset = getattr(transform, "reset", None)
-            if callable(reset):
-                reset()
-            try:
-                _collect_once(
-                    url, stats, connect=connect, clock=clock,
-                    warmup_seconds=warmup_seconds, seconds=seconds,
-                    is_frame=is_frame, on_message=on_message,
-                    min_frames=min_frames, max_seconds=max_seconds,
-                    stop_at_min_frames=stop_at_min_frames,
-                    idle_timeout=idle_timeout, transform=transform,
-                )
-                return stats
-            except _StreamEnded:
-                # Kept messages may already be written to the .part file
-                # even before the first VCL frame; never append a second
-                # stream to a partial recording.
-                if (stats.frame_times or stats.messages
-                        or attempt >= int(connect_attempts)):
-                    raise
-                delay = retry_delays[min(attempt - 1, len(retry_delays) - 1)] \
-                    if retry_delays else 0.0
-                if delay > 0:
-                    sleep(delay)
-    finally:
-        stats.elapsed = max(0.0, float(clock()) - overall_started)
-    return stats
-
-
-def _collect_once(url, stats, *, connect, clock, warmup_seconds, seconds,
-                  is_frame, on_message, min_frames, max_seconds,
-                  stop_at_min_frames, idle_timeout, transform=None):
-    started = float(clock())
-    warmup_end = started + float(warmup_seconds)
-    deadline = warmup_end + float(seconds)
-    hard_deadline = warmup_end + float(max_seconds or seconds)
-    last_activity = started
-    try:
-        connection = connect(
-            url, max_size=MAX_MESSAGE_BYTES,
-            open_timeout=CONNECT_TIMEOUT_SECONDS,
-        )
-    except Exception as exc:
-        raise _StreamEnded(f"could not open stream {url}: {exc}") from exc
-    with connection as socket:
-        while True:
-            now = float(clock())
-            frames = len(stats.frame_times)
-            if frames >= min_frames and (
-                now >= deadline or (stop_at_min_frames and frames > 0)
-            ):
-                break
-            if now >= hard_deadline:
-                break
-            if now - last_activity > float(idle_timeout):
-                raise _StreamEnded(
-                    f"stream timed out after {idle_timeout:g}s without data"
-                )
-            poll = min(1.0, max(0.0, hard_deadline - now))
-            try:
-                message = socket.recv(timeout=poll)
-            except TimeoutError:
-                continue
-            except KeyboardInterrupt:
-                stats.interrupted = True
-                break
-            except Exception as exc:
-                raise _StreamEnded(f"stream ended early: {exc}") from exc
-            if not isinstance(message, (bytes, bytearray, memoryview)):
-                continue
-            data = bytes(message)
-            now = float(clock())
-            last_activity = now
-            kept = now >= warmup_end
-            payload = data
-            if transform is not None:
-                kept, payload = transform(data, kept)
-            on_message(payload, kept)
-            if not kept:
-                stats.discarded_messages += 1
-                continue
-            stats.messages += 1
-            stats.bytes_written += len(payload)
-            if is_frame(payload):
-                stats.frame_times.append(now)
-
-
 def _cell_timing(cell, seconds):
     """(seconds, min_frames, max_seconds, stop_at_min_frames) per cell."""
     if cell.transport != "raw":
@@ -345,14 +229,6 @@ def frame_brightness(frame_bytes):
     if not frame_bytes:
         return 0.0
     return sum(frame_bytes) / len(frame_bytes)
-
-
-def channel_spread(rgb):
-    """Mean per-pixel max-min channel spread; 0.0 is truly gray."""
-    import numpy as np
-
-    frame = np.asarray(rgb).astype(np.int16)
-    return float(np.mean(frame.max(axis=2) - frame.min(axis=2)))
 
 
 def first_frame_spread(path):
@@ -461,80 +337,6 @@ def check_group_markers(args, resolution, connect, clock, checker, printer,
 
 
 # --- H.264 recording gate ---------------------------------------------------
-
-def _split_annex_b(data):
-    """[(nal_type, bytes_with_start_code)] for an Annex B message.
-
-    A websocket message may carry several NAL units. Bytes before the
-    first start code (should not happen) are returned as type None.
-    """
-    starts = []
-    index = 0
-    while True:
-        found = data.find(b"\x00\x00\x01", index)
-        if found < 0:
-            break
-        # 00 00 00 01: the extra zero belongs to this start code.
-        start = found - 1 if found > 0 and data[found - 1] == 0 else found
-        if not starts or start > starts[-1][0]:
-            starts.append((start, found + 3))
-        index = found + 3
-    if not starts:
-        return [(None, data)] if data else []
-    units = []
-    if starts[0][0] > 0:
-        units.append((None, data[:starts[0][0]]))
-    for position, (start, header) in enumerate(starts):
-        end = starts[position + 1][0] if position + 1 < len(starts) else len(data)
-        nal_type = data[header] & 0x1F if header < len(data) else None
-        units.append((nal_type, data[start:end]))
-    return units
-
-
-class _H264Recorder:
-    """collect() transform: start kept recording at the first IDR.
-
-    CommandHub sends SPS/PPS at connect, inside the warmup window that
-    collect() discards; recording from warmup end therefore started
-    mid-GOP with no SPS/PPS and could not be remuxed (Galaxy smoke
-    rerun 2026-12-28). Cache SPS/PPS whenever seen, discard everything
-    until the first IDR (NAL type 5) at/after warmup end, then write
-    cached SPS/PPS followed by that message with any in-band SPS/PPS
-    removed, so the file starts SPS, PPS, IDR exactly once. Later
-    messages pass through untouched (in-band repeats are legal).
-    """
-
-    def __init__(self):
-        self.reset()
-
-    def reset(self):
-        self._sps = None
-        self._pps = None
-        self._started = False
-
-    def __call__(self, data, kept_by_time):
-        units = _split_annex_b(data)
-        for nal_type, unit in units:
-            if nal_type == 7:
-                self._sps = unit
-            elif nal_type == 8:
-                self._pps = unit
-        if not kept_by_time or self._started:
-            return kept_by_time, data
-        if not any(nal_type == 5 for nal_type, _unit in units):
-            return False, data  # pre-IDR: discarded, counted by collect()
-        if self._sps is None or self._pps is None:
-            missing = "SPS" if self._sps is None else "PPS"
-            raise CaptureError(
-                f"H.264 stream reached its first IDR without {missing}; "
-                "refusing to write an unremuxable recording"
-            )
-        self._started = True
-        rest = b"".join(
-            unit for nal_type, unit in units if nal_type not in (7, 8)
-        )
-        return True, self._sps + self._pps + rest
-
 
 # --- quality cells ----------------------------------------------------------
 
@@ -1118,98 +920,3 @@ def _summary(session, session_dir, status, completed, failed, skipped):
         "failed": failed,
         "skipped": skipped,
     }
-
-
-# --- CLI ----------------------------------------------------------------------
-
-def _add_common(parser):
-    parser.add_argument("--hub-url", default=DEFAULT_HUB_URL,
-                        help="CommandHub base URL (default %(default)s)")
-    parser.add_argument("--camera-id", default=None,
-                        help="CommandHub camera id (default: saved machine config)")
-    parser.add_argument("--device-name", default="galaxy",
-                        help="device name for filenames (default %(default)s)")
-    parser.add_argument("--video-dir", default="videos",
-                        help="videos folder (default %(default)s)")
-    parser.add_argument("--fps", type=int, default=30,
-                        help="requested fps (default %(default)s)")
-    parser.add_argument("--warmup-seconds", type=float, default=1.0,
-                        help="discard this much stream first (default %(default)s)")
-    parser.add_argument("--seconds", type=float, default=None,
-                        help="record seconds per cell (quality 5, sustained 60)")
-    parser.add_argument("--cooldown-seconds", type=float, default=60.0,
-                        help="sustained cooldown between runs (default %(default)s)")
-    parser.add_argument("--group-cooldown-seconds", type=float, default=60.0,
-                        help="cooldown before the last resolution group")
-    parser.add_argument("--resolutions", default=None,
-                        help="comma-separated subset, e.g. 640x480,960x720")
-    parser.add_argument("--bitrates", default=None,
-                        help="comma-separated Mbps subset, e.g. 2,4,8")
-    parser.add_argument("--marker-area", default=None,
-                        help="board size WxH mm; required for sustained "
-                             "(VisionPipeline step), optional otherwise, "
-                             "stored in session")
-    parser.add_argument("--session-dir", default=None,
-                        help="resume this existing session folder")
-    parser.add_argument("--idle-timeout", type=float, default=10.0,
-                        help="fail a cell after this long without data")
-    parser.add_argument("--reverse-order", action="store_true",
-                        help="quality: flip bitrate/transport order per "
-                             "group (second pass cancels order drift)")
-    parser.add_argument("--no-marker-check", action="store_true",
-                        help="skip the per-group marker bootstrap check")
-
-
-def build_parser():
-    parser = argparse.ArgumentParser(
-        description="Capture corner-deviation test sessions from CommandHub."
-    )
-    subparsers = parser.add_subparsers(dest="kind", required=True)
-    for kind, help_text in (
-        ("quality", "55 quality captures + 5 raw drift repeats"),
-        ("sustained", "15 sustained fps runs, stats JSON only"),
-        ("smoke-test", "one cell per transport at 640x480 + raw 4000x3000"),
-    ):
-        sub = subparsers.add_parser(kind, help=help_text)
-        _add_common(sub)
-    return parser
-
-
-def main(argv=None, **deps):
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    if not args.camera_id:
-        args.camera_id = machine_config.load_camera_id()
-    if not args.camera_id:
-        parser.error("--camera-id is required (no saved camera in machine config)")
-    if args.fps <= 0:
-        parser.error("--fps must be positive")
-    try:
-        corner_session.parse_resolutions(args.resolutions)
-        corner_session.parse_bitrates(args.bitrates)
-        corner_session.parse_marker_area(args.marker_area)
-    except ValueError as exc:
-        parser.error(str(exc))
-
-    def request_stop(_signum, _frame):
-        raise KeyboardInterrupt
-
-    try:
-        signal.signal(signal.SIGTERM, request_stop)
-    except (ValueError, OSError):
-        pass
-    try:
-        summary = run_session(args, args.kind, **deps)
-    except CaptureError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-    print(
-        f"{summary['status']}: {summary['completed']} captured, "
-        f"{summary['failed']} failed, {summary['skipped']} skipped "
-        f"({summary['session_dir']})"
-    )
-    return 0 if summary["status"] == "complete" else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

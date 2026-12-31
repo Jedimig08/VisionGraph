@@ -569,3 +569,220 @@ def _camera_summary(camera):
     return {key: camera.get(key) for key in keys if key in camera}
 
 
+
+
+def channel_spread(rgb):
+    """Mean per-pixel max-min channel spread; 0.0 is truly gray."""
+    import numpy as np
+
+    frame = np.asarray(rgb).astype(np.int16)
+    return float(np.mean(frame.max(axis=2) - frame.min(axis=2)))
+
+
+
+def _split_annex_b(data):
+    """[(nal_type, bytes_with_start_code)] for an Annex B message.
+
+    A websocket message may carry several NAL units. Bytes before the
+    first start code (should not happen) are returned as type None.
+    """
+    starts = []
+    index = 0
+    while True:
+        found = data.find(b"\x00\x00\x01", index)
+        if found < 0:
+            break
+        # 00 00 00 01: the extra zero belongs to this start code.
+        start = found - 1 if found > 0 and data[found - 1] == 0 else found
+        if not starts or start > starts[-1][0]:
+            starts.append((start, found + 3))
+        index = found + 3
+    if not starts:
+        return [(None, data)] if data else []
+    units = []
+    if starts[0][0] > 0:
+        units.append((None, data[:starts[0][0]]))
+    for position, (start, header) in enumerate(starts):
+        end = starts[position + 1][0] if position + 1 < len(starts) else len(data)
+        nal_type = data[header] & 0x1F if header < len(data) else None
+        units.append((nal_type, data[start:end]))
+    return units
+
+
+class _H264Recorder:
+    """collect() transform: start kept recording at the first IDR.
+
+    CommandHub sends SPS/PPS at connect, inside the warmup window that
+    collect() discards; recording from warmup end therefore started
+    mid-GOP with no SPS/PPS and could not be remuxed (Galaxy smoke
+    rerun 2026-12-28). Cache SPS/PPS whenever seen, discard everything
+    until the first IDR (NAL type 5) at/after warmup end, then write
+    cached SPS/PPS followed by that message with any in-band SPS/PPS
+    removed, so the file starts SPS, PPS, IDR exactly once. Later
+    messages pass through untouched (in-band repeats are legal).
+    """
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self._sps = None
+        self._pps = None
+        self._started = False
+
+    def __call__(self, data, kept_by_time):
+        units = _split_annex_b(data)
+        for nal_type, unit in units:
+            if nal_type == 7:
+                self._sps = unit
+            elif nal_type == 8:
+                self._pps = unit
+        if not kept_by_time or self._started:
+            return kept_by_time, data
+        if not any(nal_type == 5 for nal_type, _unit in units):
+            return False, data  # pre-IDR: discarded, counted by collect()
+        if self._sps is None or self._pps is None:
+            missing = "SPS" if self._sps is None else "PPS"
+            raise PhoneRecordError(
+                f"H.264 stream reached its first IDR without {missing}; "
+                "refusing to write an unremuxable recording"
+            )
+        self._started = True
+        rest = b"".join(
+            unit for nal_type, unit in units if nal_type not in (7, 8)
+        )
+        return True, self._sps + self._pps + rest
+
+
+
+@dataclass
+class CollectStats:
+    messages: int = 0
+    bytes_written: int = 0
+    frame_times: list = field(default_factory=list)
+    discarded_messages: int = 0
+    elapsed: float = 0.0
+    interrupted: bool = False
+    connection_attempts: int = 0
+
+class _StreamEnded(PhoneRecordError):
+    pass
+
+def record_stream(url, *, connect, clock, warmup_seconds, seconds, is_frame,
+            on_message, min_frames=0, max_seconds=None,
+            stop_at_min_frames=False, idle_timeout=10.0, sleep=time.sleep,
+            connect_attempts=3,
+            retry_delays=(2.0, 5.0), transform=None, corner_mode=False):
+    """One recorder. corner_mode=True gates H.264 to SPS/PPS+first IDR.
+
+    Receive messages, discarding warmup, until the cell is satisfied.
+
+    Stops at ``seconds`` of kept data once ``min_frames`` frames arrived,
+    or at ``max_seconds`` regardless. ``on_message(data, kept)`` may raise
+    CaptureError to fail the cell (raw length validation lives there).
+    ``transform(data, kept_by_time) -> (kept, payload)`` may further gate
+    or rewrite messages (H.264 SPS/PPS + first-IDR gating lives there);
+    stats count only the payload actually kept. A transform with a
+    ``reset()`` method is reset before each connection attempt.
+
+    A stream that closes/errors before any kept frame is retried with
+    backoff (CommandHub pipeline-switch race, smoke test 2026-12-28);
+    each attempt gets a fresh warmup/recording window. A failure after
+    kept frames exist is never restarted here: it fails the cell under
+    the session retry-once rules, so a partial recording is not silently
+    replaced by a different capture.
+    """
+    # corner_mode: caller supplies _H264Recorder transform for H.264 cells;
+    # raw corner cells pass no transform. Flag records intent/scope.
+    stats = CollectStats()
+    overall_started = float(clock())
+    try:
+        for attempt in range(1, int(connect_attempts) + 1):
+            stats.connection_attempts = attempt
+            reset = getattr(transform, "reset", None)
+            if callable(reset):
+                reset()
+            try:
+                _collect_once(
+                    url, stats, connect=connect, clock=clock,
+                    warmup_seconds=warmup_seconds, seconds=seconds,
+                    is_frame=is_frame, on_message=on_message,
+                    min_frames=min_frames, max_seconds=max_seconds,
+                    stop_at_min_frames=stop_at_min_frames,
+                    idle_timeout=idle_timeout, transform=transform,
+                )
+                return stats
+            except _StreamEnded:
+                # Kept messages may already be written to the .part file
+                # even before the first VCL frame; never append a second
+                # stream to a partial recording.
+                if (stats.frame_times or stats.messages
+                        or attempt >= int(connect_attempts)):
+                    raise
+                delay = retry_delays[min(attempt - 1, len(retry_delays) - 1)] \
+                    if retry_delays else 0.0
+                if delay > 0:
+                    sleep(delay)
+    finally:
+        stats.elapsed = max(0.0, float(clock()) - overall_started)
+    return stats
+
+
+def _collect_once(url, stats, *, connect, clock, warmup_seconds, seconds,
+                  is_frame, on_message, min_frames, max_seconds,
+                  stop_at_min_frames, idle_timeout, transform=None):
+    started = float(clock())
+    warmup_end = started + float(warmup_seconds)
+    deadline = warmup_end + float(seconds)
+    hard_deadline = warmup_end + float(max_seconds or seconds)
+    last_activity = started
+    try:
+        connection = connect(
+            url, max_size=64 * 1024 * 1024,
+            open_timeout=10.0,
+        )
+    except Exception as exc:
+        raise _StreamEnded(f"could not open stream {url}: {exc}") from exc
+    with connection as socket:
+        while True:
+            now = float(clock())
+            frames = len(stats.frame_times)
+            if frames >= min_frames and (
+                now >= deadline or (stop_at_min_frames and frames > 0)
+            ):
+                break
+            if now >= hard_deadline:
+                break
+            if now - last_activity > float(idle_timeout):
+                raise _StreamEnded(
+                    f"stream timed out after {idle_timeout:g}s without data"
+                )
+            poll = min(1.0, max(0.0, hard_deadline - now))
+            try:
+                message = socket.recv(timeout=poll)
+            except TimeoutError:
+                continue
+            except KeyboardInterrupt:
+                stats.interrupted = True
+                break
+            except Exception as exc:
+                raise _StreamEnded(f"stream ended early: {exc}") from exc
+            if not isinstance(message, (bytes, bytearray, memoryview)):
+                continue
+            data = bytes(message)
+            now = float(clock())
+            last_activity = now
+            kept = now >= warmup_end
+            payload = data
+            if transform is not None:
+                kept, payload = transform(data, kept)
+            on_message(payload, kept)
+            if not kept:
+                stats.discarded_messages += 1
+                continue
+            stats.messages += 1
+            stats.bytes_written += len(payload)
+            if is_frame(payload):
+                stats.frame_times.append(now)
+
+

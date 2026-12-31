@@ -521,7 +521,8 @@ class PreflightTests(unittest.TestCase):
 
 class CliTests(unittest.TestCase):
     def test_parser_defaults(self):
-        parser = corner_capture.build_parser()
+        import record_video
+        parser = record_video.build_corner_parser()
         args = parser.parse_args(["quality"])
         self.assertEqual(args.hub_url, "http://127.0.0.1:8080")
         self.assertIsNone(args.camera_id)
