@@ -22,3 +22,8 @@ Galaxy CommandHub LOW_MEMORY kills 15:07/15:28/15:44 during raw+32Mbps test; Ter
 4. Score: prefer real gray, highest res, then fps, Mbps at precision knee (lowest within tolerance), never max Mbps.
 5. Write per-camera config: camera_id, mode, res, fps, bitrate_mbps, evidence cells, date, phone.
 6. Re-run triggers: phone/camera/app change, crash log entry.
+
+## Priority
+Coupling only at extreme Mbps (Galaxy 2560@32, TCL 960@16); normal range flat.
+Not enough to be first criterion. Builder part 1: res/fps/mode no-lag + precision knee.
+Mbps-lag coupling check is part 2 refinement, cap extreme Mbps meanwhile.
