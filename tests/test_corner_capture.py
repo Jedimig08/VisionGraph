@@ -321,42 +321,6 @@ class H264WarmupGateTests(unittest.TestCase):
         self.assertEqual(payload, SPS + PPS + NAL)
 
 
-class SustainedTests(unittest.TestCase):
-    def test_sustained_stats_only(self):
-        clock = FakeClock()
-        sockets = []
-        for frame in (RAW_640, NAL, NAL):
-            events = [(0.5, frame), (0.5, frame)] + [(0.1, frame)] * 30
-            sockets.append(FakeSocket(events, clock))
-        connect = FakeConnect(sockets)
-        with tempfile.TemporaryDirectory() as directory:
-            args = make_args(directory, seconds=2.0, marker_area="600x400")
-            summary = corner_capture.run_session(
-                args, "sustained", connect=connect, clock=clock,
-                sleep=lambda s: None, printer=lambda *a: None,
-                step=lambda frame, cell: 1.5,
-                decoder=lambda data: [data],
-                run_preflight=False,
-            )
-            self.assertEqual(summary["status"], "complete")
-            self.assertEqual(summary["completed"], 3)
-            session_dir = Path(summary["session_dir"])
-            stats_files = list((session_dir / "sustained").glob("*.json"))
-            self.assertEqual(len(stats_files), 3)
-            self.assertFalse(list(session_dir.rglob("*.mp4")))
-            self.assertFalse(list(session_dir.rglob("*.gray")))
-            stats = json.loads(stats_files[0].read_text())
-            self.assertEqual(stats["file_format"], "json-stats")
-            self.assertGreater(stats["arrived_frames"], 0)
-            self.assertEqual(len(stats["step_ms"]),
-                             stats["processed_frames"])
-            self.assertIn("fps_split", stats)
-            self.assertIn("thermal_start", stats)
-            self.assertEqual(stats["connection_attempts"], 1)
-            self.assertEqual(stats["step_frame_format"], "injected-step")
-            self.assertIsNone(stats["pipeline_status"])
-
-
 class ConnectionRetryTests(unittest.TestCase):
     def collect_raw(self, connect, clock, sleeps):
         kept = []
@@ -425,45 +389,6 @@ class MarkerCheckTests(unittest.TestCase):
                 self.run_with_checker(
                     directory, lambda frame, cell: [0, 1], printed)
             self.assertIn("at least 3 of 0-4", str(caught.exception))
-
-
-class SustainedMarkerAreaTests(unittest.TestCase):
-    def test_sustained_requires_marker_area(self):
-        clock = FakeClock()
-        with tempfile.TemporaryDirectory() as directory:
-            args = make_args(directory, seconds=2.0, marker_area=None)
-            with self.assertRaises(corner_capture.CaptureError) as caught:
-                corner_capture.run_session(
-                    args, "sustained", connect=FakeConnect([]), clock=clock,
-                    sleep=lambda s: None, printer=lambda *a: None,
-                    step=lambda frame, cell: 1.5,
-                    decoder=lambda data: [data], run_preflight=False,
-                )
-            self.assertIn("--marker-area", str(caught.exception))
-            self.assertFalse((Path(directory) / "videos").exists())
-
-    def test_sustained_connect_retry_recorded(self):
-        clock = FakeClock()
-        sleeps = []
-        sockets = [FakeSocket([(0.1, ConnectionError("closed"))], clock)]
-        for frame in (RAW_640, NAL, NAL):
-            events = [(0.5, frame), (0.5, frame)] + [(0.1, frame)] * 30
-            sockets.append(FakeSocket(events, clock))
-        with tempfile.TemporaryDirectory() as directory:
-            args = make_args(directory, seconds=2.0,
-                             marker_area="600x400")
-            summary = corner_capture.run_session(
-                args, "sustained", connect=FakeConnect(sockets), clock=clock,
-                sleep=sleeps.append, printer=lambda *a: None,
-                step=lambda frame, cell: 1.5,
-                decoder=lambda data: [data], run_preflight=False,
-            )
-            self.assertEqual(summary["status"], "complete")
-            stats_files = sorted(
-                (Path(summary["session_dir"]) / "sustained").glob("*.json"))
-            first = json.loads(stats_files[0].read_text())
-            self.assertEqual(first["connection_attempts"], 2)
-            self.assertEqual(sleeps, [2.0])
 
 
 class PreflightTests(unittest.TestCase):

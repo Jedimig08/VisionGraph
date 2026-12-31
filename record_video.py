@@ -436,9 +436,9 @@ def _add_corner_common(parser):
     parser.add_argument("--warmup-seconds", type=float, default=1.0,
                         help="discard this much stream first (default %(default)s)")
     parser.add_argument("--seconds", type=float, default=None,
-                        help="record seconds per cell (quality 5, sustained 60)")
+                        help="record seconds per cell (quality 5)")
     parser.add_argument("--cooldown-seconds", type=float, default=60.0,
-                        help="sustained cooldown between runs (default %(default)s)")
+                        help="cooldown between runs (default %(default)s)")
     parser.add_argument("--group-cooldown-seconds", type=float, default=60.0,
                         help="cooldown before the last resolution group")
     parser.add_argument("--resolutions", default=None,
@@ -446,8 +446,7 @@ def _add_corner_common(parser):
     parser.add_argument("--bitrates", default=None,
                         help="comma-separated Mbps subset, e.g. 2,4,8")
     parser.add_argument("--marker-area", default=None,
-                        help="board size WxH mm; required for sustained "
-                             "(VisionPipeline step), optional otherwise, "
+                        help="board size WxH mm, optional, "
                              "stored in session")
     parser.add_argument("--session-dir", default=None,
                         help="resume this existing session folder")
@@ -467,7 +466,6 @@ def build_corner_parser():
     subparsers = parser.add_subparsers(dest="kind", required=True)
     for kind, help_text in (
         ("quality", "55 quality captures + 5 raw drift repeats"),
-        ("sustained", "15 sustained fps runs, stats JSON only"),
         ("smoke-test", "one cell per transport at 640x480 + raw 4000x3000"),
     ):
         sub = subparsers.add_parser(kind, help=help_text)

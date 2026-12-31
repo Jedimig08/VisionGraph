@@ -53,20 +53,6 @@ class MatrixTests(unittest.TestCase):
         )
         self.assertEqual([c.sequence for c in cells], list(range(1, 11)))
 
-    def test_sustained_matrix(self):
-        cells = corner_session.sustained_cells()
-        self.assertEqual(len(cells), 15)
-        self.assertEqual(
-            [c.transport for c in cells[:3]],
-            ["raw", "h264-colour", "h264-gl"],
-        )
-        bitrates = {c.resolution: c.bitrate_mbps for c in cells
-                    if c.transport == "h264-colour"}
-        self.assertEqual(bitrates[(640, 480)], 8.0)
-        self.assertEqual(bitrates[(1920, 1440)], 8.0)
-        self.assertEqual(bitrates[(4000, 3000)], 32.4)
-        self.assertTrue(all(c.bitrate_mbps is None for c in cells
-                            if c.transport == "raw"))
 
     def test_smoke_test_cells(self):
         cells = corner_session.smoke_test_cells()
@@ -93,15 +79,6 @@ class NamingTests(unittest.TestCase):
         self.assertIn("_raw-drift_", corner_session.build_stem(
             drift, "galaxy", "2", 30, "20261228-213105"))
 
-    def test_sustained_stem(self):
-        cell = Cell(13, "sustained", (4000, 3000), "h264-colour",
-                    "sustained", 32.4)
-        self.assertEqual(
-            corner_session.build_stem(cell, "galaxy", "2", 24.36,
-                                      "20261228-220000"),
-            "013_galaxy_camera2_4000x3000_h264-colour-32.4mbps"
-            "_sustained_24.36fps_20261228-220000",
-        )
 
     def test_legacy_h264_gray_name_normalizes_to_gl(self):
         cell = Cell(7, "quality", (1920, 1440), "h264-gray", "quality", 8.0)
@@ -216,8 +193,6 @@ class SessionStateTests(unittest.TestCase):
         # raw 640*480*30*5 + drift capped at 30 frames + 2 x 8Mbps x 5s
         expected = 640 * 480 * 30 * 5 + 640 * 480 * 30 + 2 * 8_000_000 * 5 // 8
         self.assertEqual(corner_session.estimate_bytes(cells, 5, 30), expected)
-        sustained = corner_session.sustained_cells()
-        self.assertEqual(corner_session.estimate_bytes(sustained, 60, 30), 0)
 
 
 class ParsingTests(unittest.TestCase):

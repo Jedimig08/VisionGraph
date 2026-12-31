@@ -117,10 +117,10 @@ class Cell:
     """One capture in a session matrix."""
 
     sequence: int
-    kind: str  # "quality", "sustained" or "smoke-test"
+    kind: str  # "quality" or "smoke-test"
     resolution: tuple
     transport: str  # one of TRANSPORTS
-    role: str  # "reference", "quality", "drift-check" or "sustained"
+    role: str  # "reference", "quality", "drift-check"
     bitrate_mbps: float | None = None
 
     def __post_init__(self):
@@ -215,22 +215,6 @@ def quality_cells(resolutions=RESOLUTIONS, bitrates_mbps=BITRATES_MBPS,
     return cells
 
 
-def sustained_cells(resolutions=RESOLUTIONS, fps=30):
-    """The 15 sustained runs: every resolution x raw/colour/GL gray.
-
-    H.264 runs use the scaled bitrate the live system would use; raw has
-    no bitrate. Transports interleave inside each resolution group.
-    """
-    cells = []
-    for resolution in resolutions:
-        bitrate_mbps = scaled_bitrate_bps(resolution[0], resolution[1], fps) / 1e6
-        cells.append(Cell(len(cells) + 1, "sustained", resolution, "raw", "sustained"))
-        for transport in ("h264-colour", "h264-gl"):
-            cells.append(
-                Cell(len(cells) + 1, "sustained", resolution, transport,
-                     "sustained", bitrate_mbps)
-            )
-    return cells
 
 
 def smoke_test_cells(bitrate_mbps=8.0):
@@ -254,18 +238,16 @@ def build_stem(cell, device_name, camera_id, fps, timestamp):
     """Final filename stem; fps is the measured effective fps.
 
     ``timestamp`` is a ``datetime`` or a preformatted ``YYYYMMDD-HHMMSS``
-    string. Sustained stems carry a ``_sustained`` marker before the fps.
-    """
+    string.     """
     if isinstance(timestamp, datetime.datetime):
         timestamp = timestamp.strftime("%Y%m%d-%H%M%S")
     bitrate = ""
     if cell.bitrate_mbps is not None:
         bitrate = f"-{_format_number(cell.bitrate_mbps)}mbps"
-    sustained = "_sustained" if cell.kind == "sustained" else ""
     return (
         f"{cell.sequence:03d}_{device_name}_camera{camera_id}_"
         f"{format_resolution(cell.resolution)}_{cell.mode}{bitrate}"
-        f"{sustained}_{_format_number(fps)}fps_{timestamp}"
+        f"_{_format_number(fps)}fps_{timestamp}"
     )
 
 
@@ -281,7 +263,7 @@ def effective_fps(frame_times):
 
 
 def fps_split(frame_times, window_seconds=10.0):
-    """Effective fps over the first and last windows of a sustained run."""
+    """Effective fps over the first and last windows."""
     times = [float(t) for t in frame_times or []]
     if len(times) < 2:
         return {"first_window_fps": 0.0, "last_window_fps": 0.0}
@@ -299,8 +281,6 @@ def estimate_bytes(cells, seconds, fps):
     """Worst-case stored bytes for a cell list (disk preflight)."""
     total = 0
     for cell in cells:
-        if cell.kind == "sustained":
-            continue  # stats JSON only, no video
         if cell.transport == "raw":
             duration = min(float(seconds), 30.0 / float(fps)) \
                 if cell.role == "drift-check" else float(seconds)

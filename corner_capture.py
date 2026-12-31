@@ -1,8 +1,7 @@
 """Capture corner-deviation sessions from CommandHub on the phone.
 
 Part one of the plan (corner_session.py is the shared contract):
-quality captures (.gray raw / .mp4 H.264 + sidecars), sustained
-stats-only runs, and a smoke test. cv2/PyAV/websockets are imported
+quality captures (.gray raw / .mp4 H.264 + sidecars) and a smoke test. cv2/PyAV/websockets are imported
 lazily where a path needs them, so tests inject fakes instead.
 """
 
@@ -501,266 +500,6 @@ def capture_quality_cell(context, cell):
     }
 
 
-# --- sustained cells --------------------------------------------------------
-
-def _default_decoder(cell):
-    """Callable message -> list of Y frames (bytes or numpy arrays)."""
-    if cell.transport == "raw":
-        def decode_raw(data):
-            if len(data) != cell.frame_bytes:
-                raise CaptureError(
-                    f"raw frame is {len(data)} bytes, "
-                    f"expected {cell.frame_bytes}"
-                )
-            return [data]
-        return decode_raw
-    try:
-        import av
-        import numpy as np
-    except ImportError as exc:
-        raise CaptureError(
-            "sustained H.264 runs need PyAV on the phone"
-        ) from exc
-    codec = av.CodecContext.create("h264", "r")
-
-    def decode_h264(data):
-        # Same route as the live viewer (sources.py): parse the
-        # websocket message into packets first, skip undecodable
-        # chunks. Feeding messages straight to decode() as packets
-        # fails with InvalidDataError on the real stream.
-        frames = []
-        try:
-            packets = codec.parse(bytes(data))
-        except Exception:
-            return frames
-        for packet in packets:
-            try:
-                decoded = codec.decode(packet)
-            except Exception:
-                continue
-            for frame in decoded:
-                plane = frame.planes[0]
-                rows = np.frombuffer(bytes(plane), dtype=np.uint8).reshape(
-                    frame.height, plane.line_size
-                )
-                frames.append(rows[:, : frame.width].copy())
-        return frames
-
-    return decode_h264
-
-
-class PipelineStep:
-    """Timed real pipeline step for one sustained cell.
-
-    Reuses VisionPipeline exactly as the live viewer does
-    (visiongraph.py): bootstrap_step() until calibration locks and
-    bootstrap is ready, finish_bootstrap(), then step() with geometric
-    + ROI detection and sentinel checks enabled. No invented detection.
-
-    Frames arrive as Y (raw bytes or decoded Y plane). The pipeline
-    expects BGR (its ArUco processing variants convert BGR -> gray), so
-    each frame is converted gray -> BGR inside the timed region; that
-    conversion cost is honestly included in step_ms and recorded in
-    the sustained stats as step_frame_format.
-    """
-
-    def __init__(self, marker_area):
-        try:
-            import cv2
-            import numpy as np
-
-            from vision.pipeline import VisionPipeline
-        except ImportError as exc:
-            raise CaptureError(
-                "sustained runs need OpenCV and the vision package "
-                "on the phone"
-            ) from exc
-        area = corner_session.parse_marker_area(marker_area)
-        if area is None:
-            raise CaptureError(
-                "sustained runs need the real marker area for the "
-                "VisionPipeline step; pass --marker-area WxH"
-            )
-        self._cv2 = cv2
-        self._np = np
-        self.pipeline = VisionPipeline(
-            area["width"], area["height"],
-            sentinel_enabled=True,
-        )
-        self.bootstrapped = False
-        self.last_result = None
-
-    def __call__(self, frame, cell):
-        np = self._np
-        if isinstance(frame, (bytes, bytearray)):
-            frame = np.frombuffer(bytes(frame), dtype=np.uint8).reshape(
-                cell.height, cell.width
-            )
-        started = time.perf_counter()
-        bgr = self._cv2.cvtColor(frame, self._cv2.COLOR_GRAY2BGR)
-        if self.bootstrapped:
-            step = self.pipeline.step(bgr)
-        else:
-            step = self.pipeline.bootstrap_step(bgr)
-            if step.result.calibrated and self.pipeline.bootstrap_ready:
-                self.pipeline.finish_bootstrap()
-                self.bootstrapped = True
-        self.last_result = step.result
-        return (time.perf_counter() - started) * 1000.0
-
-    def status(self):
-        result = self.last_result
-        return {
-            "bootstrapped": bool(self.bootstrapped),
-            "bootstrap_ready": bool(self.pipeline.bootstrap_ready),
-            "calibrated": bool(getattr(result, "calibrated", False)),
-            "calibration_confirmed": bool(
-                self.pipeline.calibration_confirmed
-            ),
-            "prior_ids": sorted(
-                int(marker_id) for marker_id in (self.pipeline.priors or {})
-            ),
-        }
-
-
-def capture_sustained_cell(context, cell, step=None, decoder=None):
-    args = context.args
-    url = cell_url(args.hub_url, args.camera_id, cell, args.fps)
-    process = step
-    if process is None:
-        marker_area = args.marker_area or context.session.get("marker_area")
-        process = PipelineStep(marker_area)
-    thermal_start = thermal_snapshot()
-    stats = CollectStats()
-    step_ms = []
-    counts = {"arrived": 0, "processed": 0, "dropped": 0}
-    overall_started = float(context.clock())
-
-    def run_once():
-        # Fresh decoder per attempt: a retried H.264 stream must not
-        # inherit codec state from the closed connection.
-        decode = decoder or _default_decoder(cell)
-        started = float(context.clock())
-        warmup_end = started + float(args.warmup_seconds)
-        deadline = warmup_end + float(args.seconds)
-        last_activity = started
-        try:
-            connection = context.connect(
-                url, max_size=MAX_MESSAGE_BYTES,
-                open_timeout=CONNECT_TIMEOUT_SECONDS,
-            )
-        except Exception as exc:
-            raise _StreamEnded(f"could not open stream {url}: {exc}") from exc
-        with connection as socket:
-            while float(context.clock()) < deadline:
-                now = float(context.clock())
-                if now - last_activity > float(args.idle_timeout):
-                    raise _StreamEnded(
-                        f"stream timed out after {args.idle_timeout:g}s "
-                        "without data"
-                    )
-                latest = None
-                # Receive one message, then drain whatever queued behind
-                # it, keeping only the newest frame for the step.
-                first = True
-                while True:
-                    poll = min(1.0, max(0.0, deadline - float(context.clock())))
-                    try:
-                        message = socket.recv(timeout=poll if first else 0)
-                    except TimeoutError:
-                        break
-                    except KeyboardInterrupt:
-                        stats.interrupted = True
-                        break
-                    except Exception as exc:
-                        raise _StreamEnded(
-                            f"stream ended early: {exc}"
-                        ) from exc
-                    first = False
-                    if not isinstance(message, (bytes, bytearray, memoryview)):
-                        continue
-                    data = bytes(message)
-                    now = float(context.clock())
-                    last_activity = now
-                    if now < warmup_end:
-                        stats.discarded_messages += 1
-                        decode(data)  # keep the H.264 decoder in sync
-                        continue
-                    stats.messages += 1
-                    stats.bytes_written += len(data)
-                    for frame in decode(data):
-                        counts["arrived"] += 1
-                        stats.frame_times.append(now)
-                        if latest is not None:
-                            counts["dropped"] += 1
-                        latest = frame
-                    if float(context.clock()) >= deadline:
-                        break
-                if latest is not None:
-                    step_ms.append(round(float(process(latest, cell)), 3))
-                    counts["processed"] += 1
-                if stats.interrupted:
-                    break
-
-    try:
-        for attempt in range(1, CONNECT_ATTEMPTS + 1):
-            stats.connection_attempts = attempt
-            try:
-                run_once()
-                break
-            except _StreamEnded:
-                # Retry only before kept frames; a partial sustained
-                # run is a cell failure, not a silent restart.
-                if (stats.frame_times or stats.messages
-                        or attempt >= CONNECT_ATTEMPTS):
-                    raise
-                context.sleep(CONNECT_RETRY_DELAYS[
-                    min(attempt - 1, len(CONNECT_RETRY_DELAYS) - 1)])
-    finally:
-        stats.elapsed = max(0.0, float(context.clock()) - overall_started)
-    arrived = counts["arrived"]
-    if arrived == 0:
-        raise CaptureError("no frames received during sustained run")
-    fps = corner_session.effective_fps(stats.frame_times)
-    stem = corner_session.build_stem(
-        cell, args.device_name, args.camera_id, fps, datetime.datetime.now()
-    )
-    status_fn = getattr(process, "status", None)
-    sidecar = _write_sidecar(
-        context, cell, stats, "json-stats",
-        {
-            "data_file": None,
-            "step_ms": step_ms,
-            "step_frame_format": (
-                "y-gray-to-bgr+VisionPipeline.step"
-                if isinstance(process, PipelineStep) else "injected-step"
-            ),
-            "pipeline_status": status_fn() if callable(status_fn) else None,
-            "arrived_frames": arrived,
-            "processed_frames": counts["processed"],
-            "dropped_frames": counts["dropped"],
-            "fps_split": corner_session.fps_split(stats.frame_times),
-            "thermal_start": thermal_start,
-            "thermal_end": thermal_snapshot(),
-        },
-    )
-    out_dir = context.session_dir / "sustained"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stats_path = out_dir / f"{stem}.json"
-    state_store.atomic_write_bytes(
-        stats_path, json.dumps(sidecar, indent=2, sort_keys=True).encode("utf-8")
-    )
-    return {
-        "stem": stem,
-        "data_file": None,
-        "sidecar": f"sustained/{stats_path.name}",
-        "frames": arrived,
-        "fps": sidecar["fps"],
-        "interrupted": stats.interrupted,
-        "connection_attempts": stats.connection_attempts,
-    }
-
-
 # --- session runner ---------------------------------------------------------
 
 def _cells_for(args, kind):
@@ -770,8 +509,6 @@ def _cells_for(args, kind):
             resolutions, corner_session.parse_bitrates(args.bitrates),
             reverse=getattr(args, "reverse_order", False),
         )
-    if kind == "sustained":
-        return corner_session.sustained_cells(resolutions, fps=args.fps)
     return corner_session.smoke_test_cells()
 
 
@@ -784,7 +521,7 @@ def run_session(args, kind, *, connect=None, clock=time.monotonic,
     probe = probe or h264_utils._probe_video
     marker_checker = marker_checker or default_marker_checker
     if args.seconds is None:
-        args.seconds = 60.0 if kind == "sustained" else 5.0
+        args.seconds = 5.0
 
     if args.session_dir:
         session_dir = Path(args.session_dir)
@@ -797,12 +534,6 @@ def run_session(args, kind, *, connect=None, clock=time.monotonic,
                 args.marker_area
             )
     else:
-        if kind == "sustained" and not args.marker_area:
-            raise CaptureError(
-                "sustained runs need the real marker area for the "
-                "VisionPipeline step; pass --marker-area WxH "
-                "(quality and smoke-test do not need it)"
-            )
         cells = _cells_for(args, kind)
         session = corner_session.new_session(
             kind, args.device_name, args.camera_id, cells,
@@ -814,14 +545,6 @@ def run_session(args, kind, *, connect=None, clock=time.monotonic,
         if session_dir.exists():
             raise CaptureError(f"session folder already exists: {session_dir}")
         session_dir.mkdir(parents=True)
-    if kind == "sustained" and not (
-        args.marker_area or session.get("marker_area")
-    ):
-        raise CaptureError(
-            "sustained runs need the real marker area for the "
-            "VisionPipeline step; pass --marker-area WxH "
-            "(quality and smoke-test do not need it)"
-        )
     pending = corner_session.pending_cells(session, cells)
     skipped = len(cells) - len(pending)
     info = {"camera": None, "supported_resolutions": []}
@@ -857,9 +580,6 @@ def run_session(args, kind, *, connect=None, clock=time.monotonic,
                 check_group_markers(args, cell.resolution, connect, clock,
                                     marker_checker, printer, sleep=sleep)
             checked_groups.add(cell.resolution)
-        if kind == "sustained" and attempted and args.cooldown_seconds > 0:
-            printer(f"cooldown {args.cooldown_seconds:g}s")
-            sleep(args.cooldown_seconds)
         attempted += 1
         entry = corner_session.cell_state(session, cell)
         result = None
@@ -869,12 +589,7 @@ def run_session(args, kind, *, connect=None, clock=time.monotonic,
             corner_session.write_session(session_dir, session)
             printer(f"[{cell.sequence}/{len(cells)}] {cell.key}")
             try:
-                if kind == "sustained":
-                    result = capture_sustained_cell(
-                        context, cell, step=step, decoder=decoder
-                    )
-                else:
-                    result = capture_quality_cell(context, cell)
+                result = capture_quality_cell(context, cell)
             except KeyboardInterrupt:
                 session["status"] = "paused"
                 corner_session.mark_cell(session, cell, "pending")
