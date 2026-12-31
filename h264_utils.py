@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+import sources
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
@@ -307,7 +309,7 @@ def _capture_raw(
                     ) from exc
                 if not isinstance(message, (bytes, bytearray, memoryview)):
                     continue
-                data = bytes(message)
+                data = sources.split_timestamp_header(bytes(message))[1]
                 handle.write(data)
                 stats.messages += 1
                 stats.bytes_written += len(data)
@@ -769,7 +771,7 @@ def _collect_once(url, stats, *, connect, clock, warmup_seconds, seconds,
                 raise _StreamEnded(f"stream ended early: {exc}") from exc
             if not isinstance(message, (bytes, bytearray, memoryview)):
                 continue
-            data = bytes(message)
+            data = sources.split_timestamp_header(bytes(message))[1]
             now = float(clock())
             last_activity = now
             kept = now >= warmup_end

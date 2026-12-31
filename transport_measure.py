@@ -82,7 +82,7 @@ def probe_cell(hub_url, camera_id, res, mode, fps, warmup, seconds, torch):
     camera = urllib.parse.quote(str(camera_id), safe="")
     w, h = map(int, res.split("x"))
     bitrate = int(min(50_000_000, max(8_000_000, w * h * fps * 0.09)))
-    url = f"{base}/h264-ws/{camera}?res={res}&fps={fps}&bitrate={bitrate}"
+    url = f"{base}/h264-ws/{camera}?res={res}&fps={fps}&bitrate={bitrate}&timestamps=1"
     if mode in ("mono", "gl"):
         url += f"&grayscale={mode}"
     if torch:
@@ -97,7 +97,7 @@ def probe_cell(hub_url, camera_id, res, mode, fps, warmup, seconds, torch):
             return {"res": res, "mode": mode, "valid": False,
                     "invalid_reasons": [f"torch control failed {e}"]}
     src = sources.h264_source(url, grayscale=False)
-    arrivals, spreads, brights = [], [], []
+    arrivals, spreads, brights, ages, encode_ages, seqs = [], [], [], [], [], []
     first = measure_start = None
     warm = 0
     st, last_stats_at, stalled, last_frame_at = {}, 0.0, False, None
@@ -122,9 +122,13 @@ def probe_cell(hub_url, camera_id, res, mode, fps, warmup, seconds, torch):
                 warm += 1
                 if now - first >= warmup:
                     measure_start = now
-                    arrivals = []
+                    arrivals, ages, encode_ages, seqs = [], [], [], []
                 continue
             arrivals.append(now)
+            if getattr(src, "last_frame_age_ms", None) is not None:
+                ages.append(src.last_frame_age_ms)
+                encode_ages.append(src.last_frame_encode_age_ms)
+                seqs.append(src.last_frame_seq)
             if len(arrivals) % 30 == 1:
                 spreads.append(channel_spread(frame) if getattr(frame, "ndim", 0) == 3 else 0.0)
                 brights.append(float(frame.mean()))
@@ -142,6 +146,14 @@ def probe_cell(hub_url, camera_id, res, mode, fps, warmup, seconds, torch):
     gaps = [b - a for a, b in zip(arrivals, arrivals[1:])]
     spread_max = max(spreads) if spreads else None
     reasons = integrity_reasons(mode, spread_max, st, enc, dec, len(arrivals), stalled)
+
+    def pct(values, q):
+        if not values:
+            return None
+        ordered = sorted(values)
+        return round(ordered[min(len(ordered) - 1, int(len(ordered) * q))], 2)
+
+    seq_gaps = sum(1 for a, b in zip(seqs, seqs[1:]) if b != a + 1)
     return {
         "label": "", "res": res, "mode": mode, "torch": torch, "stats": st,
         "warmup_frames_discarded": warm,
@@ -154,6 +166,10 @@ def probe_cell(hub_url, camera_id, res, mode, fps, warmup, seconds, torch):
         "bright_median": round(statistics.median(brights), 2) if brights else None,
         "gap_median_ms": round(statistics.median(gaps) * 1000, 2) if gaps else None,
         "gap_p95_ms": round(sorted(gaps)[min(len(gaps) - 1, int(len(gaps) * 0.95))] * 1000, 2) if gaps else None,
+        "age_p50_ms": pct(ages, 0.5), "age_p95_ms": pct(ages, 0.95),
+        "age_max_ms": round(max(ages), 2) if ages else None,
+        "encode_age_p50_ms": pct(encode_ages, 0.5),
+        "age_samples": len(ages), "seq_gaps": seq_gaps,
         "pipeline": st.get("h264Pipeline"), "grayMode": st.get("grayscaleMode"),
         "locks": st.get("locksApplied"),
         "valid": not reasons, "invalid_reasons": reasons,
@@ -180,6 +196,7 @@ def main(argv=None):
             for fps in map(int, a.fps.split(",")):
                 if a.dry_run:
                     d = {"dec_fps": fps * 0.99, "enc_fps": fps, "gap_p95_ms": 1000 / fps,
+                         "age_p50_ms": 120.0, "age_p95_ms": 140.0,
                          "dec_fps_first10s": fps, "dec_fps_last10s": fps,
                          "spread_median": 0, "bright_median": 100,
                          "valid": True, "invalid_reasons": []}
@@ -190,16 +207,19 @@ def main(argv=None):
                         "dec_fps": d.get("dec_fps"), "enc_fps": d.get("enc_fps"),
                         "spread": d.get("spread_median"), "bright": d.get("bright_median"),
                         "gap_p95_ms": d.get("gap_p95_ms"),
+                        "age_p50_ms": d.get("age_p50_ms"),
+                        "age_p95_ms": d.get("age_p95_ms"),
                         "valid": d.get("valid", False),
                         "invalid_reasons": d.get("invalid_reasons", []), "raw": d}
                 cells.append(cell)
                 print(json.dumps({k: v for k, v in cell.items() if k != "raw"}), flush=True)
-    print("\n| mode | res | fps | dec | enc | spread | bright | gap_p95 | valid |")
-    print("|---|---|---|---|---|---|---|---|---|")
+    print("\n| mode | res | fps | dec | enc | spread | bright | gap_p95 | age_p50 | age_p95 | valid |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
     for c in cells:
         verdict = "VALID" if c["valid"] else "INVALID " + "; ".join(c["invalid_reasons"])
         print(f"| {c['mode']} | {c['res']} | {c['fps']} | {c['dec_fps']} | {c['enc_fps']} "
-              f"| {c['spread']} | {c['bright']} | {c['gap_p95_ms']} | {verdict} |")
+              f"| {c['spread']} | {c['bright']} | {c['gap_p95_ms']} "
+              f"| {c['age_p50_ms']} | {c['age_p95_ms']} | {verdict} |")
     json.dump({"cells": cells}, open(a.out, "w"), indent=1)
 
 

@@ -7,6 +7,7 @@ for the MJPEG multipart stream.  Both sources reconnect automatically when the
 stream drops instead of exiting the vision loop.
 """
 
+import struct
 import time
 import urllib.request
 from collections import deque
@@ -17,6 +18,55 @@ import numpy as np
 import video_fixtures
 
 STREAM_RETRY_SECONDS = 3.0
+
+# CommandHub frame-age header (?timestamps=1), 32 bytes big-endian:
+# magic VGTS, version, flags (bit0 config), reserved, seq,
+# capture elapsedRealtime ns, dequeue elapsedRealtime ns.
+# Capture stamp is normalised to elapsedRealtime by CommandHub;
+# Termux reads the same clock as CLOCK_BOOTTIME. Age is only honest
+# phone-local (same clock both ends).
+_TIMESTAMP_HEADER = struct.Struct(">4sBBHqqq")
+TIMESTAMP_HEADER_BYTES = _TIMESTAMP_HEADER.size
+
+
+def split_timestamp_header(message):
+    """(stamp dict or None, payload bytes). No header -> (None, message)."""
+    data = bytes(message)
+    if len(data) <= TIMESTAMP_HEADER_BYTES or not data.startswith(b"VGTS"):
+        return None, data
+    magic, version, flags, _reserved, seq, capture_ns, dequeue_ns = (
+        _TIMESTAMP_HEADER.unpack_from(data))
+    if version != 1:
+        return None, data
+    stamp = {"seq": seq, "capture_ns": capture_ns,
+             "dequeue_ns": dequeue_ns, "config": bool(flags & 1)}
+    return stamp, data[TIMESTAMP_HEADER_BYTES:]
+
+
+def boottime_now_ns():
+    clock = getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)
+    return time.clock_gettime_ns(clock)
+
+
+class _Stamped:
+    """Age attributes shared by H.264 sources. read() still returns
+    just the frame; age rides beside it."""
+
+    last_frame_age_ms = None
+    last_frame_encode_age_ms = None
+    last_frame_seq = None
+
+    def _note_stamp(self, stamp):
+        if not stamp or not stamp["capture_ns"]:
+            self.last_frame_age_ms = None
+            self.last_frame_encode_age_ms = None
+            self.last_frame_seq = None
+            return
+        self.last_frame_seq = stamp["seq"]
+        self.last_frame_age_ms = (boottime_now_ns() - stamp["capture_ns"]) / 1e6
+        self.last_frame_encode_age_ms = (
+            stamp["dequeue_ns"] - stamp["capture_ns"]) / 1e6
+
 H264_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 
 
@@ -84,7 +134,7 @@ def require_h264_dependencies():
     load_h264_dependencies()
 
 
-class H264WebSocketSource:
+class H264WebSocketSource(_Stamped):
     """H.264 WebSocket source that decodes with PyAV and reconnects on drops."""
 
     def __init__(
@@ -105,12 +155,14 @@ class H264WebSocketSource:
         self._socket = None
         self._decoder = None
         self._frames = deque()
+        self._stamps = deque()
         self._closed = False
 
     def _disconnect(self):
         socket, self._socket = self._socket, None
         self._decoder = None
         self._frames.clear()
+        self._stamps.clear()
         if socket is not None:
             try:
                 socket.close()
@@ -139,7 +191,9 @@ class H264WebSocketSource:
     def _decode_next(self):
         while not self._closed and self._socket is not None:
             if self._frames:
-                return self._frames.popleft()
+                frame, stamp = self._frames.popleft()
+                self._note_stamp(stamp)
+                return frame
             try:
                 message = self._socket.recv(timeout=self.timeout)
             except TimeoutError:
@@ -158,12 +212,16 @@ class H264WebSocketSource:
                 return None
             if not isinstance(message, (bytes, bytearray, memoryview)):
                 continue
+            stamp, payload = split_timestamp_header(message)
+            if stamp is not None and not stamp["config"]:
+                self._stamps.append(stamp)
             try:
-                packets = self._decoder.parse(bytes(message))
+                packets = self._decoder.parse(payload)
                 for packet in packets:
                     for frame in self._decoder.decode(packet):
                         image = frame.to_ndarray(format="gray" if self.grayscale else "bgr24")
-                        self._frames.append(np.ascontiguousarray(image))
+                        frame_stamp = self._stamps.popleft() if self._stamps else None
+                        self._frames.append((np.ascontiguousarray(image), frame_stamp))
             except Exception as exc:
                 self.on_error(
                     f"Skipped an undecodable H.264 chunk; continuing... ({exc})"
@@ -208,7 +266,7 @@ class H264WebSocketSource:
 
 
 
-class FfmpegH264Source:
+class FfmpegH264Source(_Stamped):
     """H.264 websocket source decoded by the ffmpeg CLI.
 
     For devices without PyAV (TCL arm32).  A pump thread forwards
@@ -241,10 +299,15 @@ class FfmpegH264Source:
         self._proc = None
         self._pump_thread = None
         self._generation = 0
+        self._stamps = deque()
+        import threading
+        self._stamps_lock = threading.Lock()
 
     def _start(self):
         import subprocess
         import threading
+        with self._stamps_lock:
+            self._stamps.clear()
         fmt = "gray" if self.grayscale else "bgr24"
         self._generation += 1
         generation = self._generation
@@ -282,7 +345,11 @@ class FfmpegH264Source:
                 while not self._closed and generation == self._generation:
                     message = socket.recv(timeout=self.timeout)
                     if isinstance(message, (bytes, bytearray)):
-                        proc.stdin.write(bytes(message))
+                        stamp, payload = split_timestamp_header(message)
+                        if stamp is not None and not stamp["config"]:
+                            with self._stamps_lock:
+                                self._stamps.append(stamp)
+                        proc.stdin.write(payload)
                         proc.stdin.flush()
         except Exception as exc:
             if not self._closed and generation == self._generation:
@@ -311,6 +378,9 @@ class FfmpegH264Source:
                     continue
             data = self._proc.stdout.read(size)
             if data and len(data) == size:
+                with self._stamps_lock:
+                    stamp = self._stamps.popleft() if self._stamps else None
+                self._note_stamp(stamp)
                 frame = np.frombuffer(data, np.uint8)
                 if self.channels == 1:
                     return frame.reshape(self.height, self.width).copy()
