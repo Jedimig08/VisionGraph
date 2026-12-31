@@ -346,6 +346,15 @@ class FfmpegH264Source(_Stamped):
                     message = socket.recv(timeout=self.timeout)
                     if isinstance(message, (bytes, bytearray)):
                         stamp, payload = split_timestamp_header(message)
+                        # Drop stale backlog: frames arriving already
+                        # old (decoder fell behind) are skipped until
+                        # the next IDR resyncs; writing P-frames only
+                        # keeps age at seconds on the TCL.
+                        if stamp is not None and stamp["capture_ns"]:
+                            age_ms = (boottime_now_ns() - stamp["capture_ns"]) / 1e6
+                            idr = bytes([0,0,0,1,0x65]) in payload or bytes([0,0,1,0x65]) in payload
+                            if age_ms > 500 and not idr:
+                                continue
                         if stamp is not None and not stamp["config"]:
                             with self._stamps_lock:
                                 self._stamps.append(stamp)
