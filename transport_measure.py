@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Transport measure: mode/res/fps. Phone encodes (CommandHub) + phone
-decodes (Termux probe) ONLY. No raw.
+decodes (Termux probe) ONLY. No raw, no GL (GL adds ~1 frame age).
 
 Measures only. The one verdict is measurement integrity: ``valid`` says
 the numbers describe what they claim (no stall, stats present, mode and
@@ -9,8 +9,8 @@ decoder lag, fake gray, darkness, gaps, decay, below-target fps -- is
 the future chooser's job, from the raw numbers reported here. Wrong
 data is worse than little data. Miguel rule 2026-12-30/31.
 
-Example Galaxy: python3 transport_measure.py --hub-url http://127.0.0.1:8080 --camera-id 2 --modes gl,mono --res 2560x1920,1920x1440,960x720 --fps 30,24,20
-Example TCL: ... --camera-id 0 --modes mono,gl --res 1280x720,960x720,640x480 --fps 20,15 --torch on
+Example Galaxy: python3 transport_measure.py --hub-url http://127.0.0.1:8080 --camera-id 2 --modes colour,mono --res 2560x1920,1920x1440,960x720 --fps 30,24,20
+Example TCL: ... --camera-id 0 --modes mono,colour --res 1280x720,960x720,640x480 --fps 20,15 --torch on
 """
 import argparse
 import json
@@ -180,7 +180,7 @@ def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("--hub-url", required=True)
     p.add_argument("--camera-id", required=True)
-    p.add_argument("--modes", default="gl,mono,colour")
+    p.add_argument("--modes", default="mono,colour")
     p.add_argument("--res", required=True)
     p.add_argument("--fps", default="30,24,20,15")
     p.add_argument("--seconds", type=float, default=30)
@@ -190,6 +190,7 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args(argv)
     assert "raw" not in a.modes, "raw forbidden"
+    assert "gl" not in a.modes.split(","), "gl forbidden: adds ~1 frame age"
     cells = []
     for mode in a.modes.split(","):
         for res in a.res.split(","):

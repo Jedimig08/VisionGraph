@@ -160,7 +160,7 @@ an equal-fps comparison. On TCL, mono at full fps makes the tradeoff moot.
 ## Decisions
 
 - Live: H.264 only.
-- Galaxy: GL gray. TCL: mono gray.
+- Galaxy: colour + Y-plane decode. TCL: mono gray. (GL superseded 2026-12-31, see below.)
 - Raw Y stays for measuring/debugging only.
 - Request `grayscale=mono` or `grayscale=gl` explicitly; never ambiguous
   H.264 `grayscale=true` from VisionGraph.
@@ -180,3 +180,28 @@ an equal-fps comparison. On TCL, mono at full fps makes the tradeoff moot.
 - Downscaled bootstrap search, then refine at full resolution.
 - Benchmark every resolution/mode per phone and write preferred mode per
   resolution to `machine.json`.
+
+## Frame age: GL and raw not viable (2026-12-31)
+
+Phone-local frame age (CommandHub timestamp header, Termux decode),
+Galaxy camera 2, 1920x1440@30, torch lit, brightness ~111-113 both modes,
+alternating runs:
+
+| Mode | dec fps | age p50 |
+|---|---:|---:|
+| GL | 29.92 / 29.96 | 175.3 / 170.4 ms |
+| colour | 29.95 / 29.97 | 138.1 / 138.4 ms |
+
+GL adds ~32-37 ms, almost exactly one frame at 30 fps: the extra
+SurfaceTexture -> shader -> encoder hop. Its only win was ~28% bitrate
+at high Mbps; bandwidth is not the binding constraint, freshness is.
+Dark runs agreed (GL 184-223 ms vs colour ~151 ms).
+
+Raw Y: no encoder queue, but 1920x1440 gray is 2.76 MB/frame
+(~660 Mbps at 30 fps over websocket) and measured raw decode was only
+~20 fps on Galaxy. Dies on bandwidth/CPU before age matters.
+
+Decision: live path is H.264 colour+Y (Galaxy) / mono (TCL). GL and raw
+are excluded from transport tests; `transport_measure.py` defaults to
+mono,colour and refuses gl/raw modes. GL remains in CommandHub only as a
+per-session option if bitrate ever becomes the constraint.
