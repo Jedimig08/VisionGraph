@@ -101,7 +101,7 @@ To find which resolutions the phone can capture at a usable rate, run
 `phone_resolution_test.py` on the phone:
 
 ```sh
-python3 ~/VisionGraph/phone_resolution_test.py --camera-id 2 --fps 30 --seconds 8
+python3 ~/VisionGraph/termux/phone_resolution_test.py --camera-id 2 --fps 30 --seconds 8
 ```
 
 It probes every advertised resolution, reports frame arrivals, decoded FPS,
@@ -109,7 +109,7 @@ and black frames, pauses and restarts the viewer, and writes
 `phone_resolution_probe.json`.
 
 Standalone on the phone, stop the viewer first if recording a different
-resolution, then run `python3 ~/VisionGraph/phone_record.py --camera-id 2
+resolution, then run `python3 ~/VisionGraph/termux/phone_record.py --camera-id 2
 --seconds 30 --fps 30 --marker-area 600x400`.
 
 ## 4. CommandHub launcher
@@ -125,7 +125,7 @@ Only the drawing-area size is required:
 
 ```sh
 cd ~/VisionGraph
-python3 termux_web.py --width 600 --height 400 --fps 5
+python3 termux/termux_web.py --width 600 --height 400 --fps 5
 ```
 
 `--fps` is the capture and page refresh rate. Lower it (even below 1) for a lighter

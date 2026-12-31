@@ -465,7 +465,7 @@ def build_remote_capture_command(args):
     marker_width, marker_height = args.marker_area
     capture_args = [
         "python3",
-        "phone_record.py",
+        "termux/phone_record.py",
         "--camera-id",
         str(args.camera_id),
         "--seconds",

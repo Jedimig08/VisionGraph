@@ -581,7 +581,7 @@ class PhoneOrchestrationTests(unittest.TestCase):
             self.assertIn("visiongraph-service stop", remote)
             self.assertIn("visiongraph-service start", remote)
             self.assertIn("trap cleanup EXIT", remote)
-            self.assertIn("python3 phone_record.py", remote)
+            self.assertIn("python3 termux/phone_record.py", remote)
             self.assertIn("--camera-id 2", remote)
             self.assertIn("--seconds 3", remote)
             self.assertIn("--fps 15", remote)

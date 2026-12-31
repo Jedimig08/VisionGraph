@@ -59,7 +59,7 @@ start_viewer() {
     if [ "${ROI_DEBUG:-0}" != "0" ]; then
         extra_args="$extra_args --debug-roi"
     fi
-    setsid python3 termux_web.py --width "$WIDTH" --height "$HEIGHT" $extra_args --host "$HOST" --port "$PORT" >>"$LOG_FILE" 2>&1 < /dev/null &
+    setsid python3 termux/termux_web.py --width "$WIDTH" --height "$HEIGHT" $extra_args --host "$HOST" --port "$PORT" >>"$LOG_FILE" 2>&1 < /dev/null &
     pid=$!
     echo "$pid" > "$PID_FILE"
     ready=0

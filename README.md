@@ -199,7 +199,7 @@ To measure which resolutions the phone can actually capture in realtime, run
 `phone_resolution_test.py` directly in Termux:
 
 ```
-python3 ~/VisionGraph/phone_resolution_test.py --camera-id 2 --fps 30 --seconds 8
+python3 ~/VisionGraph/termux/phone_resolution_test.py --camera-id 2 --fps 30 --seconds 8
 ```
 
 It tests each advertised resolution, pauses and restarts the phone viewer,

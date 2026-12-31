@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Minimal text-only viewer for the VisionGraph phone runtime."""
+import sys as _sys
+from pathlib import Path as _P
+_sys.path.insert(0, str(_P(__file__).resolve().parent.parent))
 
 import argparse
 import atexit
@@ -18,8 +21,8 @@ import discovery
 import snapshot
 import state_store
 
-WEB_DIR = Path(__file__).resolve().parent / "web"
-VISION_SCRIPT = Path(__file__).resolve().with_name("visiongraph.py")
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+VISION_SCRIPT = Path(__file__).resolve().parent.parent / "visiongraph.py"
 STATE_PATH = state_store.default_state_path()
 HUB_URL = "http://127.0.0.1:8080"
 
