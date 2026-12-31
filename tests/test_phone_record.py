@@ -566,7 +566,7 @@ class PhoneOrchestrationTests(unittest.TestCase):
                     message + kwargs.get("end", "\n")
                 )
 
-            code = phone_record.record_on_phone(
+            code = record_video.record_on_phone(
                 args,
                 tmp,
                 popen=fake_popen,
@@ -587,7 +587,7 @@ class PhoneOrchestrationTests(unittest.TestCase):
             self.assertIn("--fps 15", remote)
             self.assertIn("--marker-area 600x400", remote)
             self.assertNotIn("--hub-url", remote)
-            self.assertEqual(ssh_kwargs["stderr"], record_video.phone_record.subprocess.STDOUT)
+            self.assertEqual(ssh_kwargs["stderr"], record_video.subprocess.STDOUT)
             self.assertEqual(len(runner_calls), 3)
             scp_commands = [call[0] for call in runner_calls if call[0][0] == "scp"]
             self.assertEqual(len(scp_commands), 2)
@@ -632,7 +632,7 @@ class PhoneOrchestrationTests(unittest.TestCase):
                     Path(command[-1]).write_text("copied", encoding="utf-8")
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-            code = phone_record.record_on_phone(
+            code = record_video.record_on_phone(
                 args,
                 tmp,
                 popen=lambda command, **kwargs: FakeProcess(lines),
@@ -656,7 +656,7 @@ class PhoneOrchestrationTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 phone_record.PhoneRecordError, "ssh exit code 2"
             ):
-                phone_record.record_on_phone(
+                record_video.record_on_phone(
                     args,
                     tmp,
                     popen=lambda command, **kwargs: FakeProcess(
@@ -673,7 +673,7 @@ class PhoneOrchestrationTests(unittest.TestCase):
             args = self.parse(
                 tmp, "--res", "960x720", "--hub-url", "http://192.168.1.67:8080"
             )
-            remote = phone_record.build_remote_capture_command(args)
+            remote = record_video.build_remote_capture_command(args)
             self.assertIn("--res 960x720", remote)
             self.assertIn("--hub-url http://192.168.1.67:8080", remote)
 
@@ -698,7 +698,7 @@ class RecordVideoPhoneModeTests(unittest.TestCase):
             )
             record_video._validate_numbers(record_video.build_parser(), args)
             with mock.patch.object(
-                record_video.phone_record,
+                record_video,
                 "record_on_phone",
                 return_value=0,
             ) as record_on_phone, mock.patch.object(

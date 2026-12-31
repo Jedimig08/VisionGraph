@@ -18,7 +18,7 @@ import tempfile
 import time
 from pathlib import Path
 
-import phone_record
+import h264_utils
 
 DEFAULT_SECONDS = 5.0
 DEFAULT_FPS = 30.0
@@ -35,14 +35,14 @@ class ThroughputTestError(RuntimeError):
 
 def _resolution_type(value):
     try:
-        return phone_record._parse_resolution(value)
-    except phone_record.PhoneRecordError as exc:
+        return h264_utils._parse_resolution(value)
+    except h264_utils.PhoneRecordError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def build_stream_url(hub_url, camera_id, resolution, fps, bitrate):
     width, height = resolution
-    return phone_record._h264_url(
+    return h264_utils._h264_url(
         hub_url, camera_id, int(width), int(height), float(fps), int(bitrate)
     )
 
@@ -93,7 +93,7 @@ def probe_resolution(
     seconds,
     work_dir,
     *,
-    timeout=phone_record.IDLE_TIMEOUT_SECONDS,
+    timeout=h264_utils.IDLE_TIMEOUT_SECONDS,
     check_brightness=True,
     capture=None,
     remux=None,
@@ -104,7 +104,7 @@ def probe_resolution(
     signal_handlers=False,
 ):
     width, height = resolution
-    label = phone_record.format_resolution(resolution)
+    label = h264_utils.format_resolution(resolution)
     url = build_stream_url(hub_url, camera_id, resolution, fps, bitrate)
     raw_path = Path(work_dir) / f"capture_{label}.h264"
     mp4_path = Path(work_dir) / f"capture_{label}.mp4"
@@ -124,7 +124,7 @@ def probe_resolution(
         "error": None,
     }
     try:
-        capture_fn = capture or phone_record._capture_raw
+        capture_fn = capture or h264_utils._capture_raw
         stats = capture_fn(
             url,
             raw_path,
@@ -147,14 +147,14 @@ def probe_resolution(
         )
         if arrivals < 2:
             return result
-        arrival_fps = phone_record._playback_fps(
+        arrival_fps = h264_utils._playback_fps(
             stats.frame_times, arrivals, elapsed, fps
         )
         realtime_seconds = arrivals / arrival_fps if arrival_fps > 0 else 0.0
         result["arrival_fps"] = round(arrival_fps, 3)
         result["realtime_seconds"] = round(realtime_seconds, 3)
-        remux_fn = remux or phone_record._remux_h264
-        probe_fn = probe or phone_record._probe_video
+        remux_fn = remux or h264_utils._remux_h264
+        probe_fn = probe or h264_utils._probe_video
         remux_fn(
             raw_path, mp4_path, arrival_fps, frame_times=stats.frame_times
         )
@@ -212,7 +212,7 @@ def _run_viewer_command(runner, action):
 
 
 def select_resolutions(camera, explicit, min_width, min_height):
-    supported = phone_record.normalize_resolutions(camera.get("supportedResolutions"))
+    supported = h264_utils.normalize_resolutions(camera.get("supportedResolutions"))
     if explicit:
         return list(explicit)
     return [
@@ -239,8 +239,8 @@ def format_result_line(result):
 
 def run_probe(args, printer=print, runner=None, clock=time.monotonic):
     runner = runner or subprocess.run
-    cameras = phone_record._fetch_cameras(args.hub_url, timeout=args.timeout)
-    camera = phone_record._select_camera(cameras, args.camera_id)
+    cameras = h264_utils._fetch_cameras(args.hub_url, timeout=args.timeout)
+    camera = h264_utils._select_camera(cameras, args.camera_id)
     resolutions = select_resolutions(
         camera, args.res, args.min_width, args.min_height
     )
@@ -253,7 +253,7 @@ def run_probe(args, printer=print, runner=None, clock=time.monotonic):
     directory = tempfile.TemporaryDirectory(prefix="visiongraph-probe-")
     try:
         for resolution in resolutions:
-            label = phone_record.format_resolution(resolution)
+            label = h264_utils.format_resolution(resolution)
             printer(f"Testing {label} ...", flush=True)
             try:
                 result = probe_resolution(
@@ -300,7 +300,7 @@ def run_probe(args, printer=print, runner=None, clock=time.monotonic):
         "requested_fps": float(args.fps),
         "bitrate": int(args.bitrate),
         "seconds_per_resolution": float(args.seconds),
-        "camera": phone_record._camera_summary(camera),
+        "camera": h264_utils._camera_summary(camera),
         "results": results,
     }
     output = Path(args.output).expanduser()
@@ -338,10 +338,10 @@ def build_parser():
     parser.add_argument(
         "--timeout",
         type=float,
-        default=phone_record.IDLE_TIMEOUT_SECONDS,
+        default=h264_utils.IDLE_TIMEOUT_SECONDS,
         help="idle timeout per stream",
     )
-    parser.add_argument("--hub-url", default=phone_record.DEFAULT_HUB_URL)
+    parser.add_argument("--hub-url", default=h264_utils.DEFAULT_HUB_URL)
     parser.add_argument("--output", default=DEFAULT_OUTPUT)
     parser.add_argument(
         "--keep-viewer",

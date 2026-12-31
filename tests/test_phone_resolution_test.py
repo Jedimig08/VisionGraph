@@ -173,7 +173,7 @@ class RunProbeTests(unittest.TestCase):
             result("4000x3000", "slow"),
         ]
         with mock.patch.object(
-            phone_record, "_fetch_cameras", return_value=CAMERAS
+            throughput.h264_utils, "_fetch_cameras", return_value=CAMERAS
         ), mock.patch.object(
             throughput, "probe_resolution", side_effect=results
         ) as probe:

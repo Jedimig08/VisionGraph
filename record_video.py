@@ -10,6 +10,11 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import tempfile
+import os
+import json
+import subprocess
+import shlex
 import math
 import signal
 import sys
@@ -21,7 +26,7 @@ import cv2
 import argv_config
 import camera_select
 import discovery
-import phone_record
+from h264_utils import DEFAULT_PHONE_DIR, DEFAULT_PHONE_HOST, PHONE_RESULT_PREFIX, PhoneRecordError
 import setup_config
 import sources
 import video_fixtures
@@ -108,7 +113,7 @@ def build_parser():
     parser.add_argument(
         "--phone",
         nargs="?",
-        const=phone_record.DEFAULT_PHONE_HOST,
+        const=DEFAULT_PHONE_HOST,
         metavar="SSH_HOST",
         help=(
             "record on the Termux phone over SSH and copy the clip back to "
@@ -118,10 +123,10 @@ def build_parser():
     )
     parser.add_argument(
         "--phone-dir",
-        default=phone_record.DEFAULT_PHONE_DIR,
+        default=DEFAULT_PHONE_DIR,
         help=(
             f"VisionGraph directory on the phone "
-            f"(default {phone_record.DEFAULT_PHONE_DIR})"
+            f"(default {DEFAULT_PHONE_DIR})"
         ),
     )
     parser.add_argument(
@@ -251,7 +256,7 @@ def record(args):
             local_video_dir = video_fixtures.resolve_video_dir(args.video_dir)
         except (OSError, ValueError) as exc:
             raise RecordingError(f"invalid video folder: {exc}") from exc
-        return phone_record.record_on_phone(args, local_video_dir)
+        return record_on_phone(args, local_video_dir)
     if args.hub_url:
         discovery.use_static_url(args.hub_url)
     cameras = camera_select.get_cameras()
@@ -425,6 +430,211 @@ def main(argv=None):
     except Exception as exc:  # noqa: BLE001 - user-facing CLI error
         print(f"Recording failed: {exc}", file=sys.stderr)
         return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+# --- PC-side phone orchestration (moved from phone_record.py) ---
+def _remote_dir_expr(remote_dir):
+    text = str(remote_dir)
+    if text == "~":
+        return "$HOME"
+    if text.startswith("~/"):
+        rest = text[2:]
+        return "$HOME/" + shlex.quote(rest) if rest else "$HOME"
+    return shlex.quote(text)
+
+
+def _phone_ssh_prefix(port=None):
+    command = ["ssh"]
+    if port:
+        command.extend(["-p", str(port)])
+    return command
+
+
+def _phone_scp_prefix(port=None):
+    command = ["scp"]
+    if port:
+        command.extend(["-P", str(port)])
+    return command
+
+
+def build_remote_capture_command(args):
+    marker_width, marker_height = args.marker_area
+    capture_args = [
+        "python3",
+        "phone_record.py",
+        "--camera-id",
+        str(args.camera_id),
+        "--seconds",
+        f"{float(args.seconds):g}",
+        "--fps",
+        f"{float(args.fps):g}",
+        "--bitrate",
+        str(int(args.bitrate)),
+        "--marker-area",
+        f"{float(marker_width):g}x{float(marker_height):g}",
+    ]
+    if getattr(args, "res", None):
+        capture_args.extend(["--res", str(args.res)])
+    if getattr(args, "hub_url", None):
+        capture_args.extend(["--hub-url", str(args.hub_url)])
+    capture_command = " ".join(shlex.quote(part) for part in capture_args)
+    directory = _remote_dir_expr(args.phone_dir)
+    return (
+        f"cd {directory} && "
+        "paused=0; "
+        "if command -v visiongraph-service >/dev/null 2>&1 && "
+        "visiongraph-service status 2>/dev/null | "
+        "grep -q 'viewer is running'; then "
+        "visiongraph-service stop >/dev/null 2>&1 && paused=1; fi; "
+        "cleanup() { if [ \"$paused\" = 1 ]; then paused=0; "
+        "visiongraph-service start >/dev/null 2>&1 || true; fi; }; "
+        "trap cleanup EXIT; trap 'cleanup; exit 130' INT TERM; "
+        f"{capture_command}"
+    )
+
+
+def _unique_local_video(folder, remote_video_path):
+    folder = Path(folder)
+    name = Path(remote_video_path).name
+    video = folder / name
+    stem = video.stem
+    suffix = video.suffix or ".mp4"
+    counter = 1
+    while video.exists() or video.with_suffix(".json").exists():
+        video = folder / f"{stem}-{counter}{suffix}"
+        counter += 1
+    return video
+
+
+def record_on_phone(
+    args,
+    local_video_dir,
+    *,
+    popen=subprocess.Popen,
+    runner=subprocess.run,
+    printer=print,
+):
+    host = str(args.phone)
+    port = getattr(args, "phone_port", None)
+    remote_command = build_remote_capture_command(args)
+    ssh_command = _phone_ssh_prefix(port) + [host, remote_command]
+    printer(f"[phone] recording on {host} via Termux...", flush=True)
+    try:
+        process = popen(
+            ssh_command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+    except FileNotFoundError as exc:
+        raise PhoneRecordError(f"ssh not found: {exc}") from exc
+
+    result = None
+    if process.stdout is not None:
+        for line in process.stdout:
+            if line.startswith(PHONE_RESULT_PREFIX):
+                payload = line[len(PHONE_RESULT_PREFIX) :].strip()
+                try:
+                    result = json.loads(payload)
+                except ValueError as exc:
+                    raise PhoneRecordError(
+                        f"phone recorder returned invalid result JSON: {exc}"
+                    ) from exc
+            else:
+                printer(line, end="", flush=True)
+    returncode = process.wait()
+    if not isinstance(result, dict):
+        raise PhoneRecordError(
+            f"phone recording failed on {host} (ssh exit code {returncode})"
+        )
+    for key in ("video_path", "sidecar_path", "work_dir"):
+        if not isinstance(result.get(key), str) or not result[key]:
+            raise PhoneRecordError(f"phone recorder result is missing {key}")
+
+    folder = Path(local_video_dir).expanduser()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise PhoneRecordError(f"cannot create video folder {folder}: {exc}") from exc
+    local_video = _unique_local_video(folder, result["video_path"])
+    local_sidecar = local_video.with_suffix(".json")
+
+    copies = (
+        (result["video_path"], local_video, "video"),
+        (result["sidecar_path"], local_sidecar, "metadata sidecar"),
+    )
+    created = []
+    try:
+        for remote_path, local_path, label in copies:
+            printer(f"[phone] copying {label} from {host}...", flush=True)
+            command = _phone_scp_prefix(port) + [
+                f"{host}:{remote_path}",
+                str(local_path),
+            ]
+            try:
+                completed = runner(
+                    command,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+            except FileNotFoundError as exc:
+                raise PhoneRecordError(f"scp not found: {exc}") from exc
+            if completed.returncode != 0:
+                detail = (completed.stderr or completed.stdout or "").strip()
+                raise PhoneRecordError(
+                    f"could not copy {label} from {host}"
+                    + (f": {detail}" if detail else "")
+                )
+            created.append(local_path)
+    except Exception:
+        for path in created:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        raise
+
+    metadata = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
+    printer(
+        f"Saved {metadata.get('frames', '?')} frames "
+        f"({float(metadata.get('seconds') or 0):.2f}s realtime video, "
+        f"{float(metadata.get('fps') or 0):.3f} fps, "
+        f"{float(metadata.get('delivery_fps') or 0):.2f} fps delivered) to "
+        f"{local_video}",
+        flush=True,
+    )
+    printer(f"Metadata: {local_sidecar}", flush=True)
+
+    if getattr(args, "keep_phone_files", False):
+        printer(f"Phone recording files kept at {result['work_dir']}", flush=True)
+    else:
+        cleanup_command = _phone_ssh_prefix(port) + [
+            host,
+            "rm -rf -- " + shlex.quote(result["work_dir"]),
+        ]
+        try:
+            cleaned = runner(
+                cleanup_command,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if cleaned.returncode != 0:
+                detail = (cleaned.stderr or cleaned.stdout or "").strip()
+                printer(
+                    f"warning: could not remove phone recording directory "
+                    f"{result['work_dir']}" + (f": {detail}" if detail else ""),
+                    flush=True,
+                )
+        except FileNotFoundError as exc:
+            raise PhoneRecordError(f"ssh not found while cleaning up: {exc}") from exc
+    return returncode
 
 
 if __name__ == "__main__":

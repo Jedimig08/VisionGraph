@@ -23,7 +23,7 @@ from pathlib import Path
 
 import corner_session
 import machine_config
-import phone_record
+import h264_utils
 import state_store
 from corner_session import Cell
 
@@ -198,7 +198,7 @@ def preflight(args, cells, fetch_json=None, disk_usage=None):
             f"have {free / 1e9:.2f} GB"
         )
     return {
-        "camera": phone_record._camera_summary(camera),
+        "camera": h264_utils._camera_summary(camera),
         "supported_resolutions": [
             corner_session.format_resolution(item) for item in sorted(supported)
         ],
@@ -210,7 +210,7 @@ def preflight(args, cells, fetch_json=None, disk_usage=None):
 # --- websocket collection ---------------------------------------------------
 
 def _default_connect(url, max_size, open_timeout):
-    return phone_record._open_websocket(url, max_size, open_timeout)
+    return h264_utils._open_websocket(url, max_size, open_timeout)
 
 
 def collect(url, *, connect, clock, warmup_seconds, seconds, is_frame,
@@ -635,7 +635,7 @@ def capture_quality_cell(context, cell):
             stats = collect(
                 url, connect=context.connect, clock=context.clock,
                 warmup_seconds=args.warmup_seconds, seconds=seconds,
-                is_frame=phone_record._has_vcl_nal, on_message=on_message,
+                is_frame=h264_utils._has_vcl_nal, on_message=on_message,
                 idle_timeout=args.idle_timeout, sleep=context.sleep,
                 transform=_H264Recorder(),
             )
@@ -978,8 +978,8 @@ def run_session(args, kind, *, connect=None, clock=time.monotonic,
                 step=None, decoder=None, marker_checker=None, spread=None,
                 fetch_json=None, disk_usage=None, run_preflight=True):
     connect = connect or _default_connect
-    remux = remux or phone_record._remux_h264
-    probe = probe or phone_record._probe_video
+    remux = remux or h264_utils._remux_h264
+    probe = probe or h264_utils._probe_video
     marker_checker = marker_checker or default_marker_checker
     if args.seconds is None:
         args.seconds = 60.0 if kind == "sustained" else 5.0
