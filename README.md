@@ -30,7 +30,7 @@ detection), `vision/tracking/` (calibration, tracking, and pose),
 `vision/roi.py`, and `vision/pipeline.py`. Camera sources, overlay, and state
 schema (`sources.py`, `overlay.py`, `snapshot.py`) are shared. All imports use
 `vision.*`; there are no top-level compatibility shims.
-Platform extras live in `window_sink.py` (PC) and `termux_web.py`, `web/`, and
+Platform extras live in `window_sink.py` (PC) and `termux/termux_web.py`, `web/`, and
 `termux/` (phone). Discovery uses mDNS when `zeroconf` is installed and
 otherwise falls back to `--hub-url` (PC) or `127.0.0.1` (phone).
 
@@ -82,7 +82,7 @@ the full camera frame and the calibrated area, or `q` to quit. The calibrated
 area is shown by default. If the stream drops, the source reconnects every three
 seconds. On the phone the same pipeline runs headless as
 `python visiongraph.py --sink json --output <state.json>` over H.264 by default
-and is spawned by `termux_web.py`; see `termux/README.md`.
+and is spawned by `termux/termux_web.py`; see `termux/README.md`.
 
 `--debug-frames PATH` additionally writes an annotated JPEG locally (`--debug-width`
 to downscale, default 640). It is off by default; the phone viewer is text-only.
@@ -320,7 +320,7 @@ and buffer size belong to CommandHub: this client only reads its camera stream
 (H.264 WebSocket by default, MJPEG with `--source mjpeg`), so it cannot lock
 them.
 
-Run tests with `python -m unittest discover -s tests`.
+Run tests with `python -m pytest`.
 
 ## CommandHub API Contract
 
