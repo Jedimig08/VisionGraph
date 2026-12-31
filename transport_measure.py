@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Transport measure: mode/res/fps. Phone encodes (CommandHub) + phone
-decodes (Termux probe) ONLY. No raw, no GL (GL adds ~1 frame age).
+decodes (Termux probe) ONLY. Default modes mono,colour; GL (adds ~1 frame age) only when explicitly
+requested. No raw: not a live candidate, corner capture owns raw reference.
 
 Measures only. The one verdict is measurement integrity: ``valid`` says
 the numbers describe what they claim (no stall, stats present, mode and
@@ -189,8 +190,7 @@ def main(argv=None):
     p.add_argument("--out", default="transport_results.json")
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args(argv)
-    assert "raw" not in a.modes, "raw forbidden"
-    assert "gl" not in a.modes.split(","), "gl forbidden: adds ~1 frame age"
+    assert set(a.modes.split(",")) <= {"mono", "colour", "gl"}, "modes: mono,colour,gl only"
     cells = []
     for mode in a.modes.split(","):
         for res in a.res.split(","):

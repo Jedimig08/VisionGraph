@@ -202,6 +202,6 @@ Raw Y: no encoder queue, but 1920x1440 gray is 2.76 MB/frame
 ~20 fps on Galaxy. Dies on bandwidth/CPU before age matters.
 
 Decision: live path is H.264 colour+Y (Galaxy) / mono (TCL). GL and raw
-are excluded from transport tests; `transport_measure.py` defaults to
-mono,colour and refuses gl/raw modes. GL remains in CommandHub only as a
+are not default transport-test modes; `transport_measure.py` defaults to
+mono,colour (explicit --modes gl still works for measuring it). GL remains in CommandHub only as a
 per-session option if bitrate ever becomes the constraint.
