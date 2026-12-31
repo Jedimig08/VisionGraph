@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import phone_record
-import phone_resolution_test as throughput
+import termux.phone_resolution_test as throughput
 
 CAMERAS = [
     {

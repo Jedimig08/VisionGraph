@@ -8,7 +8,7 @@ from unittest import mock
 
 import sources
 import state_store
-import termux_web
+import termux.termux_web as termux_web
 
 
 class FakeProcessor:
