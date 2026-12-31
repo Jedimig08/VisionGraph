@@ -27,3 +27,9 @@ Galaxy CommandHub LOW_MEMORY kills 15:07/15:28/15:44 during raw+32Mbps test; Ter
 Coupling only at extreme Mbps (Galaxy 2560@32, TCL 960@16); normal range flat.
 Not enough to be first criterion. Builder part 1: res/fps/mode no-lag + precision knee.
 Mbps-lag coupling check is part 2 refinement, cap extreme Mbps meanwhile.
+
+## Gap p95 limit: variable, simple
+Stale harm is absolute ms, not fps-scaled. Limit from machine: max_stale_ms = allowed_error_mm / carriage_speed_mm_s.
+Until rig speed measured: warn >100ms, invalid >150ms, store gap_p95 evidence per cell.
+machine.json gets ONE field max_stale_ms (default 150); builder reads it, no other bloat.
+When rig measured, set that one number; builder unchanged.
