@@ -78,12 +78,12 @@ def window_fps(arrivals, start, end):
     return round((len(pts) - 1) / (pts[-1] - pts[0]), 2)
 
 
-def probe_cell(hub_url, camera_id, res, mode, fps, warmup, seconds, torch):
+def probe_cell(hub_url, camera_id, res, mode, fps, warmup, seconds, torch, bitrate_mbps=None, exposure_ms=0, iso=0):
     base = hub_url.rstrip("/").replace("https://", "wss://").replace("http://", "ws://")
     camera = urllib.parse.quote(str(camera_id), safe="")
     w, h = map(int, res.split("x"))
-    bitrate = int(min(50_000_000, max(8_000_000, w * h * fps * 0.09)))
-    url = f"{base}/h264-ws/{camera}?res={res}&fps={fps}&bitrate={bitrate}&timestamps=1"
+    bitrate = int(bitrate_mbps*1_000_000) if bitrate_mbps else int(min(50_000_000, max(8_000_000, w * h * fps * 0.09)))
+    url = f"{base}/h264-ws/{camera}?res={res}&fps={fps}&bitrate={bitrate}&timestamps=1" + (f"&exposureMs={exposure_ms}&iso={iso}" if exposure_ms and iso else "")
     if mode in ("mono", "gl"):
         url += f"&grayscale={mode}"
     if torch:
@@ -187,6 +187,9 @@ def main(argv=None):
     p.add_argument("--seconds", type=float, default=30)
     p.add_argument("--warmup", type=float, default=5)
     p.add_argument("--torch")
+    p.add_argument("--bitrate-mbps", help="comma list, overrides formula")
+    p.add_argument("--exposure-ms", type=float, default=0)
+    p.add_argument("--iso", type=int, default=0)
     p.add_argument("--out", default="transport_results.json")
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args(argv)
@@ -195,6 +198,7 @@ def main(argv=None):
     for mode in a.modes.split(","):
         for res in a.res.split(","):
             for fps in map(int, a.fps.split(",")):
+             for bitrate_mbps in ([float(x) for x in a.bitrate_mbps.split(",")] if a.bitrate_mbps else [None]):
                 if a.dry_run:
                     d = {"dec_fps": fps * 0.99, "enc_fps": fps, "gap_p95_ms": 1000 / fps,
                          "age_p50_ms": 120.0, "age_p95_ms": 140.0,
@@ -203,8 +207,8 @@ def main(argv=None):
                          "valid": True, "invalid_reasons": []}
                 else:
                     d = probe_cell(a.hub_url, a.camera_id, res, mode, fps,
-                                   a.warmup, a.seconds, a.torch)
-                cell = {"mode": mode, "res": res, "fps": fps,
+                                   a.warmup, a.seconds, a.torch, bitrate_mbps, a.exposure_ms, a.iso)
+                cell = {"mode": mode, "res": res, "fps": fps, "bitrate_mbps": bitrate_mbps,
                         "dec_fps": d.get("dec_fps"), "enc_fps": d.get("enc_fps"),
                         "spread": d.get("spread_median"), "bright": d.get("bright_median"),
                         "gap_p95_ms": d.get("gap_p95_ms"),
