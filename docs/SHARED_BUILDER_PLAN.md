@@ -173,10 +173,11 @@ fast <=0.40% (1.19 mm), <=0.20% (0.59 mm).
 Deviation = systematic offset (wrong on average); jitter = frame-to-
 frame noise. Deviation p95 recorded, gate added after real data.
 
-Step 4 - rank survivors, within-5% counts as tie:
-slow lowest deviation, then jitter, then age;
-medium lowest age, then deviation, then dec fps;
-fast lowest age, then dec fps, then jitter.
+Step 4 - rank survivors, age first always, every profile including
+slow (Miguel 2027-01-01: under the age cap is already loose, so
+freshness wins; precision is a gate in step 3, not the ranking).
+Within-5% counts as tie: lowest age p50, then lowest deviation,
+then lowest jitter, then highest dec fps.
 
 Step 5 - write pick + evidence per camera per profile: settings,
 age p50, dec fps, deviation, jitter, date, cells killed and why.
@@ -226,5 +227,5 @@ writes; builder never touches profiles):
 }
 ```
 
-Ranking rule fixed in builder code (no rank_by field): slowest
-profile ranks deviation-first, every other profile age-first.
+Ranking rule fixed in builder code (no rank_by field): age first
+always, every profile including slow and custom profiles.
