@@ -70,7 +70,8 @@ Stats polling removed from read loop 2027-01-01; p95 still ~216 ms
 Galaxy colour 1920x1440@30 torch off (p50 128.8), bursts real.
 Max-age caps were calibrated on p50 and must be recalibrated for
 p95 after pure-read-loop fix + re-measure; provisional p95 caps
-slow ~260 / medium ~200 / fast ~180 ms, not confirmed.
+slow 200 / medium 150 / fast 130 ms age p95, confirmed Miguel
+2027-01-01 after threaded measure Galaxy p95 ~135 ms AE.
 
 ## Choosing rule
 
@@ -127,8 +128,8 @@ at 30 fps 67 ms - frame counts mean nothing without fps. Confirmed
 | Profile | Speed | Max age | Stale error at cap |
 |---|---|---:|---:|
 | slow | 0.01 bw/s | 200 ms | 0.20% of board width |
-| medium | 0.05 bw/s | 140 ms | 0.70% of board width |
-| fast | 0.15 bw/s | 120 ms | 1.80% of board width |
+| medium | 0.05 bw/s | 150 ms | 0.75% of board width |
+| fast | 0.15 bw/s | 130 ms | 1.95% of board width |
 
 Stale error = speed x age. Galaxy cam2 AE ~137 ms passes slow/medium,
 fails fast; manual + 2 Mbps ~107-116 ms passes fast (precision
@@ -167,9 +168,9 @@ Step 1 - kill bad cells (all profiles): integrity invalid (stall,
 decoder backlog, torch fail, CameraX fallback, mode mismatch),
 fake-gray mono. GL never in grid, explicit measuring only.
 
-Step 2 - age gate, first filter: slow <=200 ms, medium <=140 ms,
-fast <=120 ms (caps calibrated on age p50, phone-local;
-recalibrate for p95 gate, see recorded-per-cell note).
+Step 2 - age gate, first filter: slow age p95 <=200 ms, medium
+<=150 ms, fast <=130 ms (phone-local; confirmed Miguel 2027-01-01).
+Galaxy camera2 colour AE p95 ~135 passes slow+medium, fails fast.
 
 Step 3 - precision gates, provisional defaults until board-facing
 corner test, % of board width (A4 297 mm in brackets):
@@ -206,8 +207,8 @@ writes; builder never touches profiles):
   "board": {"width_mm": 297, "height_mm": 210},
   "profiles": {
     "slow":       {"speed_bw_s": 0.01, "max_age_ms": 200, "max_deviation_frac": 0.0010, "max_jitter_frac": 0.0005},
-    "medium":     {"speed_bw_s": 0.05, "max_age_ms": 140, "max_deviation_frac": 0.0020, "max_jitter_frac": 0.0010},
-    "fast":       {"speed_bw_s": 0.15, "max_age_ms": 120, "max_deviation_frac": 0.0040, "max_jitter_frac": 0.0020},
+    "medium":     {"speed_bw_s": 0.05, "max_age_ms": 150, "max_deviation_frac": 0.0020, "max_jitter_frac": 0.0010},
+    "fast":       {"speed_bw_s": 0.15, "max_age_ms": 130, "max_deviation_frac": 0.0040, "max_jitter_frac": 0.0020},
     "super_fast": {"speed_bw_s": 0.30, "max_age_ms": 80,  "max_deviation_frac": 0.0080, "max_jitter_frac": 0.0040}
   },
   "cameras": {
