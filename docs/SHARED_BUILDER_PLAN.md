@@ -19,7 +19,8 @@ Camera 2 first (`2`), other cameras added as entries, same shape.
   "2": {
     "mode": "colour", "res": "1920x1440", "fps": 30,
     "bitrate_mbps": null, "exposure_ms": null, "iso": null,
-    "bootstrap_scale": 0.5, "max_stale_ms": null
+    "bootstrap_scale": 0.5, "max_stale_ms": null,
+    "profiles": { "fast": {}, "medium": {}, "slow": {} }
   }
 }
 ```
@@ -30,7 +31,8 @@ Camera 2 first (`2`), other cameras added as entries, same shape.
 | `exposure_ms` / `iso` | AE auto |
 | `max_stale_ms` | unset, see Staleness |
 
-Explicit CLI flags override one run only, never write config.
+Explicit CLI flags override one run only, never write config. `profiles`
+holds the chooser's three picks per camera (below); empty until chosen.
 
 ## Builder
 
@@ -58,7 +60,9 @@ assembles params or URLs itself.
 
 ## Recorded per cell
 
-dec/enc fps, spread, brightness, gap p95, age p50, encode-age p50, seq gaps,
+dec/enc fps, spread, brightness, gap p95 (recorded, not scored — age
+supersedes it for freshness; gap stays as burst/stall diagnostic), age p50,
+encode-age p50, seq gaps,
 bitrate/exposure/iso actually requested. Future: detection T-step on captured
 frames, corner deviation when board visible. Age p95 not trusted until
 stats-polling inflation is fixed; rank on p50.
@@ -70,14 +74,49 @@ stats-polling inflation is fixed; rank on p50.
 2. Fake gray cut (spread > 2).
 3. Calibration-feasible: bootstrap works at that res/scale (strings break
    markers 0/1 above 1920x1440 today).
-4. Rank: age p50 first, then decoded fps, then corner deviation.
+4. Gates, then rank — no pure weighted score. Precision is a gate, not a
+   trade: bootstrap succeeds, corner deviation and jitter under the
+   profile's thresholds. Survivors rank by age p50, then decoded fps.
+   Weights only if gates leave ties worth breaking.
 5. Clean below target counts at actual fps; encoded fps never substitutes
    for decoded.
+
+## Speed profiles
+
+Three defaults per camera, picked by task, not one compromise forever.
+Chooser runs the grid once, applies each profile's gates/ranking to the
+same cells, writes all three picks.
+
+| Profile | Priority | Direction |
+|---|---|---|
+| fast | age first, precision gate loose | manual short exposure, low bitrate, lower res if needed |
+| medium | balanced | manual moderate, formula bitrate |
+| slow | precision first, age gate loose | AE, higher bitrate/res |
+
+Live code selects profile by task: travel fast, drawing slow, general
+medium.
+
+## Relative scale
+
+Absolute mm/ms thresholds do not survive resizing the machine: 5 mm/s and
+1 px deviation mean different things on 100 mm vs 1000 mm boards. Budgets
+are relative, converted through calibration:
+
+- `mm_per_px = board_width_mm / board_width_px` from calibration corners.
+- Allowed error as fraction of board width (or marker size):
+  `allowed_error_mm = frac × board_width_mm`.
+- Speed as board-widths/s: `speed_bw_s = speed_mm_s / board_width_mm`.
+- Deviation gate in px converts: `deviation_mm = deviation_px × mm_per_px`,
+  compared against the relative budget, never a bare px number alone.
+- Staleness inherits this: `max_stale_ms` from relative error and speed
+  (below), so profiles keep meaning when board/markers change size.
 
 ## Staleness
 
 `max_stale_ms` stays null until carriage speed and allowed error are known:
-`max_stale_ms = allowed_error_mm / carriage_speed_mm_per_s × 1000`.
+`max_stale_ms = allowed_error_mm / carriage_speed_mm_per_s × 1000`,
+with both terms from the relative budget above (equivalently
+`frac / speed_bw_s × 1000`). Per profile once speeds are known.
 Provisional design note only: warn >2 frames old, max 3 frames, caps
 100/150 ms — Galaxy encoder-output age already approaches this, so do not
 enforce yet. Prediction uses measured age (`pose + velocity × age`), not
@@ -96,6 +135,7 @@ the cap.
 
 1. Builder + per-camera config; migrate `transport_measure.py`.
 2. Migrate corner capture and live pipeline callers.
-3. Chooser: short-screen, confirm top, writes camera entry with evidence.
+3. Chooser: short-screen, confirm top, writes fast/medium/slow picks
+   per camera with evidence.
 4. Board-facing test validates precision (manual exposure) and FOV
    (camera 0 vs 2); only then defaults become real.
