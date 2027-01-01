@@ -42,7 +42,7 @@ class VisionProcessor:
         no_sentinel=False,
         bitrate=None,
         marker_size_ratio=1.8,
-        debug_roi=False,
+        debug=False,
     ):
         self.area_width = float(area_width)
         self.area_height = float(area_height)
@@ -56,7 +56,7 @@ class VisionProcessor:
         self.no_sentinel = bool(no_sentinel)
         self.bitrate = int(bitrate) if bitrate else None
         self.marker_size_ratio = float(marker_size_ratio)
-        self.debug_roi = bool(debug_roi)
+        self.debug = bool(debug)
         self.reader = state_store.StateReader(self.state_path)
         self.process = None
         self.pid = None
@@ -113,7 +113,7 @@ class VisionProcessor:
             "fps": self.fps,
             "area": [self.area_width, self.area_height],
             "marker_size_ratio": self.marker_size_ratio,
-            "debug_roi": self.debug_roi,
+            "debug": self.debug,
             "cameras": self.camera_options(),
             "pose": pose,
             "error": self.error or error,
@@ -158,7 +158,7 @@ class VisionProcessor:
         if self.bitrate:
             command += ["--bitrate", str(self.bitrate)]
         command += ["--marker-size-ratio", f"{self.marker_size_ratio:g}"]
-        if self.debug_roi:
+        if self.debug:
             command += ["--debug-roi"]
         self.process = subprocess.Popen(
             command,
@@ -280,7 +280,7 @@ def main(argv=None):
         no_sentinel=args.no_sentinel,
         bitrate=args.bitrate,
         marker_size_ratio=args.marker_size_ratio,
-        debug_roi=args.debug_roi,
+        debug=args.debug,
     )
     processor.cameras = config["cameras"]
 

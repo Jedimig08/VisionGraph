@@ -253,7 +253,7 @@ def _roi_point(value, default_point):
     return points[:2]
 
 
-def draw_roi_debug(frame, debug):
+def draw_debug(frame, debug):
     if not debug:
         return frame
     candidates = debug.get("candidates") or []
@@ -369,7 +369,7 @@ def prepare_display_frame(
     pose=None,
     marker_area=None,
     working_area=None,
-    roi_debug=None,
+    debug=None,
 ):
     homography = None
     if not show_full_frame and result.calibration is not None:
@@ -383,5 +383,5 @@ def prepare_display_frame(
         display_frame = frame.copy()
     draw_tracking_status(display_frame, result, homography, marker_area, working_area)
     draw_pose_status(display_frame, pose, working_area)
-    draw_roi_debug(display_frame, roi_debug)
+    draw_debug(display_frame, debug)
     return display_frame

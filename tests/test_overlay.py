@@ -174,7 +174,7 @@ class LimitAreaDisplayTests(unittest.TestCase):
 
 
 class RoiDebugOverlayTests(unittest.TestCase):
-    def test_draw_roi_debug_marks_candidates_boxes_and_refinements(self):
+    def test_draw_debug_marks_candidates_boxes_and_refinements(self):
         frame = np.zeros((160, 200, 3), dtype=np.uint8)
         corners = np.asarray([[20, 20], [60, 20], [60, 60], [20, 60]], dtype=np.float64)
         debug = {
@@ -197,12 +197,12 @@ class RoiDebugOverlayTests(unittest.TestCase):
             },
         }
 
-        result = overlay.draw_roi_debug(frame, debug)
+        result = overlay.draw_debug(frame, debug)
 
         self.assertIs(result, frame)
         self.assertGreater(int(np.count_nonzero(frame)), 0)
 
-    def test_draw_roi_debug_labels_aruco_carriage_seed(self):
+    def test_draw_debug_labels_aruco_carriage_seed(self):
         frame = np.zeros((160, 200, 3), dtype=np.uint8)
         corners = np.asarray([[80, 60], [120, 60], [120, 100], [80, 100]], dtype=np.float64)
         debug = {
@@ -212,12 +212,12 @@ class RoiDebugOverlayTests(unittest.TestCase):
         }
 
         with mock.patch.object(overlay, "_roi_text") as text:
-            overlay.draw_roi_debug(frame, debug)
+            overlay.draw_debug(frame, debug)
 
         labels = [str(call.args[1]) for call in text.call_args_list]
         self.assertIn("4 ArUco seed", labels)
 
-    def test_draw_roi_debug_tolerates_missing_geometry(self):
+    def test_draw_debug_tolerates_missing_geometry(self):
         frame = np.zeros((160, 200, 3), dtype=np.uint8)
         debug = {
             "mode": "roi",
@@ -237,16 +237,16 @@ class RoiDebugOverlayTests(unittest.TestCase):
             },
         }
 
-        result = overlay.draw_roi_debug(frame, debug)
+        result = overlay.draw_debug(frame, debug)
 
         self.assertIs(result, frame)
         self.assertGreater(int(np.count_nonzero(frame)), 0)
 
-    def test_draw_roi_debug_labels_confirmation_failure(self):
+    def test_draw_debug_labels_confirmation_failure(self):
         frame = np.zeros((160, 200, 3), dtype=np.uint8)
         corners = np.asarray([[20, 20], [60, 20], [60, 60], [20, 60]], dtype=np.float64)
         debug = {
-            "mode": "geometric-roi",
+            "mode": "geometric",
             "status": "geometric ROI: 0/1 found",
             "candidates": [
                 {
@@ -264,7 +264,7 @@ class RoiDebugOverlayTests(unittest.TestCase):
         }
 
         with mock.patch.object(overlay, "_roi_text") as text:
-            overlay.draw_roi_debug(frame, debug)
+            overlay.draw_debug(frame, debug)
 
         labels = [str(call.args[1]) for call in text.call_args_list]
         self.assertTrue(any("NW" in label for label in labels))

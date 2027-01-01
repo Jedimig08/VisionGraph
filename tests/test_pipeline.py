@@ -37,6 +37,17 @@ class VisionPipelineTests(unittest.TestCase):
         self.assertEqual(first.estimate, "pose-estimate")
         self.assertEqual((first.seq, second.seq), (1, 2))
 
+    def test_debug_off_builds_no_debug_dict(self):
+        pipe = pipeline.VisionPipeline(600, 400, debug_enabled=False)
+        pipe.detector = mock.Mock()
+        pipe.tracker = mock.Mock()
+        pipe.pose = mock.Mock()
+        pipe.detector.detect.return_value = ("corners", "ids", 0)
+        pipe.detector.last_carriage_gray = None
+        pipe.tracker.update.return_value = mock.Mock(calibrated=False)
+        pipe.step(np.zeros((10, 10, 3), dtype=np.uint8), now=1.0)
+        self.assertIsNone(pipe.debug)
+
     def test_output_size_uses_marker_area_aspect(self):
         pipe = pipeline.VisionPipeline(600, 400)
 
@@ -50,7 +61,7 @@ class VisionPipelineTests(unittest.TestCase):
         old_tracker = pipe.tracker
         pipe.priors = {0: np.zeros((4, 2))}
         pipe.bootstrap_priors = {0: np.zeros((4, 2))}
-        pipe.roi_debug = {"status": "stale"}
+        pipe.debug = {"status": "stale"}
 
         pipe.reset()
 
@@ -58,7 +69,7 @@ class VisionPipelineTests(unittest.TestCase):
         pipe.pose.reset.assert_called_once_with()
         self.assertIsNone(pipe.priors)
         self.assertIsNone(pipe.bootstrap_priors)
-        self.assertIsNone(pipe.roi_debug)
+        self.assertIsNone(pipe.debug)
 
     def test_confirm_calibration_delegates_to_tracker(self):
         pipe = self.make_pipeline()
@@ -107,10 +118,10 @@ class VisionPipelineTests(unittest.TestCase):
                 step = pipe.bootstrap_step(frame, now=i * 0.1)
         self.assertIsNotNone(step)
         self.assertTrue(step.result.calibrated)
-        self.assertEqual(pipe.roi_debug["mode"], "bootstrap")
-        self.assertTrue(pipe.roi_debug["candidates"])
-        self.assertTrue(pipe.roi_debug["boxes"])
-        self.assertIn("bootstrap:", pipe.roi_debug["status"])
+        self.assertEqual(pipe.debug["mode"], "bootstrap")
+        self.assertTrue(pipe.debug["candidates"])
+        self.assertTrue(pipe.debug["boxes"])
+        self.assertIn("bootstrap:", pipe.debug["status"])
         priors = pipe.finish_bootstrap()
         self.assertIsNotNone(priors)
         self.assertEqual(set(priors), {0,1,2,3,4})
@@ -167,7 +178,7 @@ class VisionPipelineTests(unittest.TestCase):
 
         self.assertTrue(step.result.calibrated)
         self.assertFalse(pipe.bootstrap_ready)
-        self.assertIn("waiting for ArUco carriage", pipe.roi_debug["status"])
+        self.assertIn("waiting for ArUco carriage", pipe.debug["status"])
         self.assertIsNone(pipe.finish_bootstrap())
 
     def test_bootstrap_falls_back_to_aruco_when_geometry_finds_nothing(self):
@@ -224,8 +235,8 @@ class VisionPipelineTests(unittest.TestCase):
             pipe.bootstrap_step(frame, now=1.0)
 
         self.assertTrue(pipe.bootstrap_ready)
-        self.assertIn("carriage confirmed by ArUco", pipe.roi_debug["status"])
-        self.assertIsNotNone(pipe.roi_debug["carriage_seed"])
+        self.assertIn("carriage confirmed by ArUco", pipe.debug["status"])
+        self.assertIsNotNone(pipe.debug["carriage_seed"])
         priors = pipe.finish_bootstrap()
         np.testing.assert_allclose(priors[4], carriage_seed)
 
@@ -259,26 +270,26 @@ class VisionPipelineTests(unittest.TestCase):
     def test_geometric_sentinel_checks_only_carriage_and_one_corner(self):
         pipe, frame, _truth = self._sentinel_setup()
         pipe.step(frame, now=1.0)
-        self.assertEqual(set(pipe.roi_debug["refinements"]), {4, 0})
+        self.assertEqual(set(pipe.debug["refinements"]), {4, 0})
         self.assertEqual(set(pipe.priors), {0, 1, 2, 3, 4})
 
     def test_geometric_sentinel_movement_triggers_full_corner_check(self):
         pipe, frame, _truth = self._sentinel_setup()
         pipe.priors[0] = pipe.priors[0] + 100.0
         pipe.step(frame, now=1.0)
-        self.assertEqual(set(pipe.roi_debug["refinements"]), {0, 1, 2, 3, 4})
+        self.assertEqual(set(pipe.debug["refinements"]), {0, 1, 2, 3, 4})
 
     def test_geometric_rotates_sentinel_over_frames(self):
         pipe, frame, _truth = self._sentinel_setup()
         pipe.seq = pipeline.SENTINEL_CHECK_INTERVAL_FRAMES
         pipe.step(frame, now=1.0)
-        self.assertEqual(set(pipe.roi_debug["refinements"]), {4, 1})
+        self.assertEqual(set(pipe.debug["refinements"]), {4, 1})
 
     def test_geometric_skips_sentinel_between_checks(self):
         pipe, frame, _truth = self._sentinel_setup()
         pipe.seq = 1
         pipe.step(frame, now=1.0)
-        self.assertEqual(set(pipe.roi_debug["refinements"]), {4})
+        self.assertEqual(set(pipe.debug["refinements"]), {4})
         self.assertEqual(set(pipe.priors), {0, 1, 2, 3, 4})
 
     def test_roi_modes_are_configured_on_the_detector(self):
@@ -288,7 +299,7 @@ class VisionPipelineTests(unittest.TestCase):
             marker_size_ratio=2.0,
         )
 
-        self.assertEqual(pipe.detector.roi_config.marker_size_ratio, 2.0)
+        self.assertEqual(pipe.detector.prior_config.marker_size_ratio, 2.0)
 
     def test_step_without_priors_does_not_scan_the_full_frame(self):
         pipe = pipeline.VisionPipeline(
@@ -301,7 +312,7 @@ class VisionPipelineTests(unittest.TestCase):
         ):
             step = pipe.step(frame, now=1.0)
 
-        self.assertEqual(pipe.roi_debug["mode"], "geometric-roi")
+        self.assertEqual(pipe.debug["mode"], "geometric")
         self.assertIsNotNone(step)
 
     def test_debug_full_frame_reports_black_square_candidates(self):
@@ -357,8 +368,8 @@ class VisionPipelineTests(unittest.TestCase):
             ),
         ):
             pipe.bootstrap_step(frame, now=1.0)
-        self.assertIn(0, pipe.roi_debug["confirmations"])
-        self.assertTrue(pipe.roi_debug["confirmations"][0]["confirmed"])
+        self.assertIn(0, pipe.debug["confirmations"])
+        self.assertTrue(pipe.debug["confirmations"][0]["confirmed"])
 
     def test_stale_roi_priors_expire_after_repeated_misses(self):
         pipe = pipeline.VisionPipeline(
@@ -372,7 +383,7 @@ class VisionPipelineTests(unittest.TestCase):
         pipe.priors = dict(priors)
         pipe.detector = mock.Mock()
         pipe.detector.detect.return_value = ([], None, 0)
-        pipe.detector.last_roi_debug = None
+        pipe.detector.last_debug = None
         pipe.tracker.calibration_sources = {
             marker_id: np.asarray([100.0, 100.0]) for marker_id in range(4)
         }
@@ -405,7 +416,7 @@ class VisionPipelineTests(unittest.TestCase):
         checked = set()
         for index in range(pipeline.SENTINEL_CHECK_INTERVAL_FRAMES * 4):
             pipe.step(frame, now=1.0 + index / 30.0)
-            checked.update(pipe.roi_debug["refinements"])
+            checked.update(pipe.debug["refinements"])
         self.assertEqual(set(pipe.priors), {0, 1, 2, 3, 4})
         self.assertEqual(checked, {0, 1, 2, 3, 4})
 

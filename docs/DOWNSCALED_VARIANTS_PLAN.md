@@ -1,5 +1,8 @@
 # Future plan: pre-downscaled variant files for the detection test
 
+> **Status 2027-01-01: superseded / historical.** Live truth: `docs/TRANSPORT_FINDINGS.md`, `docs/SHARED_BUILDER_PLAN.md`, `docs/OVERVIEW.md`. Kept for history; do not plan from this file.
+
+
 Status: implemented 2026-12-24 (written earlier the same day).
 
 ## Problem

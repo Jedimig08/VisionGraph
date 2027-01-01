@@ -31,57 +31,29 @@ class CaseDiscoveryError(RuntimeError):
     """No usable cases could be built for the requested policy."""
 
 
-@dataclass(frozen=True)
-class ModeSpec:
-    """One detection mode: CLI flags and direct pipeline kwargs together."""
-
-    name: str
-    flags: tuple = ()
-    sentinel_enabled: bool = True
-
-    def pipeline_kwargs(self):
-        return {
-            "sentinel_enabled": self.sentinel_enabled,
-        }
-
-
-MODE_SPECS = (
-    ModeSpec("geometric"),
-    # Geometric with no sentinel: assumes the board/phone never moves
-    # after calibration, so only the carriage is ever tracked.
-    ModeSpec(
-        "geometric-no-sentinel",
-        ("--no-sentinel",),
-        sentinel_enabled=False,
-    ),
-)
-
-# Geometric is the default run. --mode all runs the baseline mode.
-# Opt-in modes (geometric-no-sentinel) are selectable by name only.
+# Geometric is the only live mode; geometric-no-sentinel is its opt-in
+# variant (assumes board/phone never moves after calibration).
+MODE_FLAGS = {
+    "geometric": (),
+    "geometric-no-sentinel": ("--no-sentinel",),
+}
 DEFAULT_MODES = ("geometric",)
-ALL_MODES = ("geometric",)
-# Legacy (name, flags) pairs for the default modes.
-MODES = tuple(
-    (spec.name, spec.flags)
-    for spec in MODE_SPECS
-    if spec.name in ALL_MODES
-)
-_SPECS_BY_NAME = {spec.name: spec for spec in MODE_SPECS}
 
 
-def mode_spec(name):
+def mode_flags(name):
     try:
-        return _SPECS_BY_NAME[name]
+        return MODE_FLAGS[name]
     except KeyError:
         raise ValueError(f"unknown detection mode: {name}") from None
 
 
-def mode_kwargs(name):
-    return mode_spec(name).pipeline_kwargs()
+def sentinel_enabled(name):
+    mode_flags(name)  # validate
+    return name != "geometric-no-sentinel"
 
 
 def resolve_modes(values):
-    """Expand a requested mode list, resolving ``all`` to every mode."""
+    """Expand a requested mode list; ``all`` is the default run."""
     if values is None:
         return DEFAULT_MODES
     if isinstance(values, str):
@@ -90,24 +62,13 @@ def resolve_modes(values):
     if "all" in values:
         if len(values) != 1:
             raise ValueError("--mode all cannot be combined with other modes")
-        return ALL_MODES
-    unknown = set(values) - {spec.name for spec in MODE_SPECS}
+        return DEFAULT_MODES
+    unknown = set(values) - set(MODE_FLAGS)
     if unknown:
         raise ValueError(
             "unknown detection mode(s): " + ", ".join(sorted(unknown))
         )
     return values
-
-
-def rotated_mode_specs(offset, modes=None):
-    if modes is None:
-        modes = tuple(_SPECS_BY_NAME[name] for name in DEFAULT_MODES)
-    """Mode specs rotated by ``offset`` to reduce ordering bias."""
-    modes = tuple(modes)
-    if not modes:
-        return ()
-    offset %= len(modes)
-    return modes[offset:] + modes[:offset]
 
 
 @dataclass(frozen=True)
@@ -135,7 +96,7 @@ class VideoCase:
 
     @property
     def flags(self):
-        return mode_spec(self.mode).flags
+        return mode_flags(self.mode)
 
 
 @dataclass(frozen=True)
@@ -178,7 +139,9 @@ def discover_video_cases(
     """
     if policy not in POLICIES:
         raise ValueError(f"unknown target policy: {policy}")
-    specs = tuple(mode_spec(name) for name in modes)
+    modes = tuple(modes)
+    for name in modes:
+        mode_flags(name)
     messages = []
     if policy == POLICY_CACHED:
         messages.append(
@@ -240,15 +203,18 @@ def discover_video_cases(
                 f"{len(targets)} target resolution(s)"
             )
         for target, replay, case_fit in targets:
-            ordered = rotated_mode_specs(combo, specs) if rotate_modes else specs
-            for spec in ordered:
+            ordered = modes
+            if rotate_modes and modes:
+                offset = combo % len(modes)
+                ordered = modes[offset:] + modes[:offset]
+            for mode_name in ordered:
                 cases.append(
                     VideoCase(
                         video=video,
                         camera_id=video_camera_id,
                         marker_area=marker_area,
                         target_size=tuple(target),
-                        mode=spec.name,
+                        mode=mode_name,
                         fit=case_fit,
                         replay=replay,
                         source_resolution=source_resolution,

@@ -1,6 +1,7 @@
-"""ArUco and ROI-assisted marker detection."""
+"""ArUco bootstrap and prior-box geometric marker detection."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
+import math
 
 import cv2
 import numpy as np
@@ -18,12 +19,44 @@ from vision.detection.geometric import (
     find_marker_squares,
     select_geometric_candidates,
 )
-from vision.roi import RoiConfig, _box_for_points
 from vision.tracking.calibration import (
     BASE_DETECTION_EDGE,
     CALIBRATION_CORNER_IDS,
     EXPECTED_MARKER_IDS,
 )
+
+@dataclass(frozen=True)
+class PriorConfig:
+    """Prior-box search sizes/ratios for geometric tracking."""
+
+    corner_box_px: int = 140
+    carriage_box_px: int = 180
+    search_radius_px: float = 3.0
+    max_corner_shift_px: float = 4.0
+    min_area_ratio: float = 0.5
+    max_area_ratio: float = 2.0
+    marker_size_ratio: float = 1.8
+
+    def __post_init__(self):
+        if int(self.corner_box_px) < 20 or int(self.carriage_box_px) < 20:
+            raise ValueError("Prior box sizes must be at least 20 pixels")
+        if float(self.min_area_ratio) <= 0 or float(self.max_area_ratio) < float(self.min_area_ratio):
+            raise ValueError("Prior area ratio bounds are invalid")
+        if not math.isfinite(float(self.marker_size_ratio)) or float(self.marker_size_ratio) <= 0:
+            raise ValueError("Marker size ratio must be positive and finite")
+
+
+def box_for_points(points, box_px, frame_shape):
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    h, w = frame_shape[:2]
+    centre = pts.mean(axis=0)
+    half = float(box_px) / 2.0
+    x0 = max(0, min(int(round(centre[0] - half)), w - 2))
+    y0 = max(0, min(int(round(centre[1] - half)), h - 2))
+    x1 = max(x0 + 2, min(int(round(centre[0] + half)), w))
+    y1 = max(y0 + 2, min(int(round(centre[1] + half)), h))
+    return (x0, y0, x1 - x0, y1 - y0)
+
 
 
 def configure_aruco_params(cv2_module=cv2, scale=1.0):
@@ -81,13 +114,13 @@ class ArucoMarkerDetector:
         cv2_module=cv2,
         expected_ids=EXPECTED_MARKER_IDS,
         config=None,
-        roi_config=None,
+        prior_config=None,
     ):
         self.cv2 = cv2_module
         self.expected_ids = set(expected_ids)
         self.config = DetectionConfig() if config is None else config
-        self.roi_config = RoiConfig() if roi_config is None else roi_config
-        self.last_roi_debug = None
+        self.prior_config = PriorConfig() if prior_config is None else prior_config
+        self.last_debug = None
         # (gray_crop, box) for marker 4 from the latest geometric detect,
         # so pose refinement can reuse it instead of grayscaling again.
         self.last_carriage_gray = None
@@ -152,13 +185,13 @@ class ArucoMarkerDetector:
         return abs(float(self.cv2.contourArea(points)))
 
     def detect(self, frame, priors=None, corner_ids=None):
-        roi_config = getattr(self, "roi_config", RoiConfig())
-        self.last_roi_debug = None
+        prior_config = getattr(self, "prior_config", PriorConfig())
+        self.last_debug = None
         self.last_carriage_gray = None
         if not priors:
-            self.last_roi_debug = {
-                "mode": "geometric-roi",
-                "status": "ROI waiting for priors",
+            self.last_debug = {
+                "mode": "geometric",
+                "status": "waiting for priors",
                 "priors": {},
                 "boxes": {},
                 "refinements": {},
@@ -168,14 +201,14 @@ class ArucoMarkerDetector:
             }
             return [], None, 0
         detections, missing = self._detect_with_priors(
-            frame, priors, roi_config, corner_ids=corner_ids
+            frame, priors, prior_config, corner_ids=corner_ids
         )
         ids = np.asarray(sorted(detections), dtype=np.int32).reshape(-1, 1)
         corners = [detections[int(marker_id)] for marker_id in ids.reshape(-1)]
         return corners, ids if ids.size else None, len(missing)
 
-    def _detect_with_priors(self, frame, priors, roi_config=None, corner_ids=None):
-        roi_config = self.roi_config if roi_config is None else roi_config
+    def _detect_with_priors(self, frame, priors, prior_config=None, corner_ids=None):
+        prior_config = self.prior_config if prior_config is None else prior_config
         if corner_ids is not None:
             allowed = set(int(marker_id) for marker_id in corner_ids) | {4}
             priors = {
@@ -188,7 +221,7 @@ class ArucoMarkerDetector:
         detections = {}
         missing = []
         debug = {
-            "mode": "geometric-roi",
+            "mode": "geometric",
             "status": "",
             "priors": {},
             "boxes": {},
@@ -200,8 +233,8 @@ class ArucoMarkerDetector:
         }
         refiner_cfg = subpixel_refiner.adaptive_config(
             frame.shape,
-            search_radius_px=roi_config.search_radius_px,
-            max_corner_shift_px=roi_config.max_corner_shift_px,
+            search_radius_px=prior_config.search_radius_px,
+            max_corner_shift_px=prior_config.max_corner_shift_px,
         )
         criteria = (
             self.cv2.TERM_CRITERIA_EPS | self.cv2.TERM_CRITERIA_MAX_ITER,
@@ -209,17 +242,17 @@ class ArucoMarkerDetector:
             0.02,
         )
         window = max(2, int(round(5 * scale)))
-        max_shift = float(roi_config.max_corner_shift_px) * scale
+        max_shift = float(prior_config.max_corner_shift_px) * scale
         for marker_id, prior in priors.items():
             marker_id = int(marker_id)
             prior = np.asarray(prior, dtype=np.float64).reshape(-1, 2)
             debug["priors"][marker_id] = prior.copy()
             box_px = (
-                roi_config.carriage_box_px
+                prior_config.carriage_box_px
                 if marker_id == 4
-                else roi_config.corner_box_px
+                else prior_config.corner_box_px
             ) * scale
-            box = _box_for_points(prior, box_px, frame.shape)
+            box = box_for_points(prior, box_px, frame.shape)
             debug["boxes"][marker_id] = box
             # Grayscale only the ROI crop, not the whole frame.
             bx, by, bw, bh = box
@@ -313,7 +346,7 @@ class ArucoMarkerDetector:
             prior_area = abs(float(self.cv2.contourArea(prior.astype(np.float32))))
             if prior_area > 0:
                 ratio = area / prior_area
-                if ratio < roi_config.min_area_ratio or ratio > roi_config.max_area_ratio:
+                if ratio < prior_config.min_area_ratio or ratio > prior_config.max_area_ratio:
                     refinement["success"] = False
                     refinement["reason"] = f"area ratio {ratio:.2f}"
                     missing.append(marker_id)
@@ -352,8 +385,8 @@ class ArucoMarkerDetector:
             for marker_id, corners in list(corner_detections.items()):
                 area = abs(float(self.cv2.contourArea(corners.reshape(4, 2).astype(np.float32))))
                 ratio_ok = (
-                    area <= reference_area * float(roi_config.marker_size_ratio)
-                    and area >= reference_area / float(roi_config.marker_size_ratio)
+                    area <= reference_area * float(prior_config.marker_size_ratio)
+                    and area >= reference_area / float(prior_config.marker_size_ratio)
                 )
                 debug["size_ok"][marker_id] = ratio_ok
                 entry = next(
@@ -375,8 +408,8 @@ class ArucoMarkerDetector:
                         refinement["success"] = False
                         refinement["reason"] = "reference size mismatch"
 
-        debug["status"] = f"geometric ROI: {len(detections)}/{len(priors)} found"
-        self.last_roi_debug = debug
+        debug["status"] = f"geometric tracking: {len(detections)}/{len(priors)} found"
+        self.last_debug = debug
         return detections, missing
 
     def _detect_aruco(

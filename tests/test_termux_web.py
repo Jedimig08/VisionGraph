@@ -181,7 +181,7 @@ class ProcessorTests(unittest.TestCase):
         command = spawn.call_args.args[0]
         self.assertEqual(command[command.index("--source") + 1], "mjpeg")
 
-    def test_request_start_forwards_roi_debug_flags(self):
+    def test_request_start_forwards_debug_flags(self):
         processor = termux_web.VisionProcessor(
             600,
             400,
@@ -190,7 +190,7 @@ class ProcessorTests(unittest.TestCase):
             resolution=(640, 480),
             fps=2.0,
             marker_size_ratio=2.0,
-            debug_roi=True,
+            debug=True,
         )
         process = mock.Mock()
         process.pid = 4243

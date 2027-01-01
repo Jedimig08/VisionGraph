@@ -40,23 +40,14 @@ def fake_fixtures(
     return patches
 
 
-class ModeSpecTests(unittest.TestCase):
-    def test_mode_specs_carry_flags_and_kwargs(self):
+class ModeTests(unittest.TestCase):
+    def test_modes_carry_flags_and_sentinel(self):
         self.assertEqual(cases.DEFAULT_MODES, ("geometric",))
-        self.assertEqual(cases.mode_spec("geometric").flags, ())
-        self.assertTrue(cases.mode_kwargs("geometric")["sentinel_enabled"])
-        self.assertEqual(
-            cases.MODES,
-            tuple(
-                (spec.name, spec.flags)
-                for spec in cases.MODE_SPECS
-                if spec.name in cases.ALL_MODES
-            ),
-        )
+        self.assertEqual(cases.mode_flags("geometric"), ())
+        self.assertTrue(cases.sentinel_enabled("geometric"))
         # Opt-in no-sentinel mode: selectable, not in the default run.
-        self.assertFalse(
-            cases.mode_kwargs("geometric-no-sentinel")["sentinel_enabled"]
-        )
+        self.assertEqual(cases.mode_flags("geometric-no-sentinel"), ("--no-sentinel",))
+        self.assertFalse(cases.sentinel_enabled("geometric-no-sentinel"))
         self.assertEqual(
             cases.resolve_modes("geometric-no-sentinel"),
             ("geometric-no-sentinel",),
@@ -64,19 +55,14 @@ class ModeSpecTests(unittest.TestCase):
 
     def test_resolve_modes(self):
         self.assertEqual(cases.resolve_modes(None), cases.DEFAULT_MODES)
-        self.assertEqual(cases.resolve_modes(["all"]), cases.ALL_MODES)
+        self.assertEqual(cases.resolve_modes(["all"]), cases.DEFAULT_MODES)
         self.assertEqual(cases.resolve_modes("geometric"), ("geometric",))
         with self.assertRaises(ValueError):
             cases.resolve_modes(["all", "geometric"])
         with self.assertRaises(ValueError):
             cases.resolve_modes(["nope"])
-
-    def test_rotation(self):
-        specs = tuple(cases.mode_spec(name) for name in cases.ALL_MODES)
-        names = [spec.name for spec in cases.rotated_mode_specs(1, specs)]
-        self.assertEqual(names, ["geometric"])
-        names = [spec.name for spec in cases.rotated_mode_specs(1)]
-        self.assertEqual(names, ["geometric"])
+        with self.assertRaises(ValueError):
+            cases.mode_flags("nope")
 
 
 class DiscoveryTests(unittest.TestCase):

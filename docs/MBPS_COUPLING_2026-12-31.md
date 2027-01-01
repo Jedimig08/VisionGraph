@@ -1,5 +1,8 @@
 # Mbps coupling findings 2026-12-31
 
+> **Status 2027-01-01: superseded / historical.** Live truth: `docs/TRANSPORT_FINDINGS.md`, `docs/SHARED_BUILDER_PLAN.md`, `docs/OVERVIEW.md`. Kept for history; do not plan from this file.
+
+
 Question (Jorge): for same precision, does higher Mbps lower decoded fps?
 Answer: yes at top end. Cap Mbps; max bitrate causes lag.
 

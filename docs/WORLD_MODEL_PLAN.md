@@ -1,5 +1,8 @@
 # VisionGraph World-Model Plan
 
+> **Status 2027-01-01: superseded / historical.** Live truth: `docs/TRANSPORT_FINDINGS.md`, `docs/SHARED_BUILDER_PLAN.md`, `docs/OVERVIEW.md`. Kept for history; do not plan from this file.
+
+
 ## 1. Goal
 
 Build a data-only world model of the VisionGraph polargraph: learn from real logs how commanded motor PWM maps to camera-observed carriage pose, with no CAD model and no built-in physics. The human intervenes only when the system's own diagnostics say it is stuck.

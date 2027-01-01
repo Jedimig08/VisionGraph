@@ -33,7 +33,7 @@ class WindowSink:
         )
 
     def render(
-        self, step, frame, stream_fps=None, roi_debug=None, force_full_frame=False
+        self, step, frame, stream_fps=None, debug=None, force_full_frame=False
     ):
         show_full_frame = self.show_full_frame or force_full_frame
         display = overlay.prepare_display_frame(
@@ -43,7 +43,7 @@ class WindowSink:
             step.estimate,
             self.marker_area,
             self.working_area,
-            roi_debug=roi_debug,
+            debug=debug,
         )
         if show_full_frame or step.result.calibration is None:
             view_label = "View: full camera frame"

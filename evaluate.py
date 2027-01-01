@@ -33,7 +33,7 @@ import video_fixtures
 import visiongraph
 from tabulate import tabulate
 from evaluation import cases as eval_cases
-from evaluation.cases import MODES, CaseDiscoveryError, discover_video_cases
+from evaluation.cases import CaseDiscoveryError, discover_video_cases
 from evaluation.observations import VideoObservation
 from evaluation.patching import ScopedPatches
 from evaluation.verdict import verdict_reasons
@@ -182,7 +182,7 @@ def build_parser():
     parser.add_argument(
         "--mode",
         nargs="+",
-        choices=[*(spec.name for spec in eval_cases.MODE_SPECS), "all"],
+        choices=[*eval_cases.MODE_FLAGS, "all"],
         default=None,
         metavar="MODE",
         help="detection mode(s) to evaluate (default geometric)",
@@ -323,17 +323,14 @@ def select_target_camera(args, parser=None):
     return camera, resolutions
 
 
-def build_run_matrix(resolutions, fps_targets=FPS_TARGETS, modes=(('geometric', dict(MODES)['geometric']),)):
+def build_run_matrix(resolutions, fps_targets=FPS_TARGETS, modes=(('geometric', ()),)):
     """Build the full matrix, rotating mode order per resolution/FPS pair."""
     runs = []
     combo = 0
     for resolution in resolutions:
         for fps in fps_targets:
-            rotated = eval_cases.rotated_mode_specs(
-                combo, [eval_cases.mode_spec(mode) for mode, _ in modes]
-            )
-            for spec in rotated:
-                mode, flags = spec.name, spec.flags
+            rotated = modes[combo % len(modes):] + modes[:combo % len(modes)] if modes else modes
+            for mode, flags in rotated:
                 runs.append(RunSpec(mode, resolution, int(fps), tuple(flags)))
             combo += 1
     return runs
@@ -519,9 +516,9 @@ class RunState:
         self.live_frames += 1
         result = getattr(step, "result", None)
         estimate = getattr(step, "estimate", None)
-        roi_debug = getattr(pipe, "roi_debug", None) or {}
-        if roi_debug.get("mode"):
-            self.modes_seen.add(roi_debug["mode"])
+        debug = getattr(pipe, "debug", None) or {}
+        if debug.get("mode"):
+            self.modes_seen.add(debug["mode"])
         if getattr(result, "calibrated", False):
             self.calibrated_frames += 1
             if 4 in (getattr(result, "live", None) or {}):
@@ -1382,7 +1379,7 @@ def main(argv=None):
         runs = build_run_matrix(
             resolutions,
             modes=tuple(
-                (name, eval_cases.mode_spec(name).flags) for name in selected
+                (name, eval_cases.mode_flags(name)) for name in selected
             ),
         )
         camera_id = str(camera["id"])

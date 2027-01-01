@@ -66,8 +66,8 @@ def verdict_reasons(observation, mode, min_coverage, measure_seconds):
     if observation.calibrated_frames and not observation.last_confirmed:
         reasons.append("calibration was not confirmed by the end of the clip")
 
-    if "geometric-roi" not in observation.modes_seen:
-        reasons.append("geometric mode did not report geometric-roi mode")
+    if "geometric" not in observation.modes_seen:
+        reasons.append("geometric mode did not report geometric mode")
     if observation.full_scan_calls != 0:
         reasons.append(
             f"full-frame scan happened {observation.full_scan_calls} time(s) "

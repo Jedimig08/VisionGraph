@@ -1,5 +1,8 @@
 # ROI Detection Plan — three detection modes
 
+> **Status 2027-01-01: superseded / historical.** Live truth: `docs/TRANSPORT_FINDINGS.md`, `docs/SHARED_BUILDER_PLAN.md`, `docs/OVERVIEW.md`. Kept for history; do not plan from this file.
+
+
 Status: implemented, including the ROI-only pose refinement in section 6. This file supersedes all earlier drafts.
 
 ## 1. Modes

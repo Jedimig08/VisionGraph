@@ -93,7 +93,7 @@ def build_parser():
     parser.add_argument("--debug-frames", help="annotated JPEG for browser debugging")
     parser.add_argument("--debug-width", type=int, default=640)
     parser.add_argument(
-        "--debug-roi",
+        "--debug", "--debug-roi",
         action="store_true",
         help="overlay ROI boxes and black-square candidates on the debug stream/window",
     )
@@ -211,7 +211,7 @@ def _publish_vision_step(
     working_area,
     force_full_frame=False,
 ):
-    roi_debug = pipe.roi_debug if args.debug_roi else None
+    debug = pipe.debug if args.debug else None
     if args.sink == "json":
         sink.handle(step, frame)
         if debug is not None:
@@ -219,11 +219,11 @@ def _publish_vision_step(
                 overlay.prepare_display_frame(
                     frame,
                     step.result,
-                    bool(args.debug_roi or force_full_frame),
+                    bool(args.debug or force_full_frame),
                     step.estimate,
                     marker_area,
                     working_area,
-                    roi_debug=roi_debug,
+                    debug=debug,
                 )
             )
         return True
@@ -231,8 +231,8 @@ def _publish_vision_step(
         step,
         frame,
         stream_fps,
-        roi_debug=roi_debug,
-        force_full_frame=bool(args.debug_roi or force_full_frame),
+        debug=debug,
+        force_full_frame=bool(args.debug or force_full_frame),
     )
     if debug is not None:
         debug.publish(display)
@@ -269,15 +269,15 @@ def _run_roi_bootstrap(
         now = _source_now(source)
         elapsed = now - started
         if elapsed >= ROI_BOOTSTRAP_SECONDS:
-            status = (pipe.roi_debug or {}).get("status", "no black-square candidates")
+            status = getattr(pipe, "last_status", "") or (pipe.debug or {}).get("status", "no black-square candidates")
             print(
                 f"Geometric bootstrap timed out after {elapsed:.0f}s: {status}\n"
-                "Check --debug-roi output and camera framing, then restart VisionGraph.",
+                "Check --debug output and camera framing, then restart VisionGraph.",
                 file=sys.stderr,
             )
             return False
         step = pipe.bootstrap_step(frame, now=now)
-        if args.debug_roi and pipe.roi_debug is None:
+        if args.debug and pipe.debug is None:
             pipe.debug_full_frame(frame)
         if not _publish_vision_step(
             sink,
@@ -297,7 +297,7 @@ def _run_roi_bootstrap(
             print("Calibration complete; starting ROI tracking.")
             return True
         if now - last_status >= ROI_STATUS_SECONDS:
-            status = (pipe.roi_debug or {}).get("status", "no black-square candidates")
+            status = getattr(pipe, "last_status", "") or (pipe.debug or {}).get("status", "no black-square candidates")
             print(f"Bootstrap {elapsed:.0f}s: {status}")
             last_status = now
     return "stopped"
@@ -400,6 +400,7 @@ def main(argv=None):
         marker_height,
         marker_size_ratio=args.marker_size_ratio,
         sentinel_enabled=not args.no_sentinel,
+        debug_enabled=bool(args.debug),
     )
     output_size = pipe.output_size
     if working_area is not None:
@@ -427,9 +428,9 @@ def main(argv=None):
         signal.signal(signal.SIGTERM, request_stop)
         signal.signal(signal.SIGINT, request_stop)
 
-    if args.debug_roi and debug is None:
+    if args.debug and debug is None:
         print(
-            "--debug-roi is visible in the render window; add --debug-frames PATH "
+            "--debug is visible in the render window; add --debug-frames PATH "
             "to publish the overlay to the browser debug stream."
         )
 
@@ -481,7 +482,7 @@ def main(argv=None):
                 pipeline_now = frame_time
 
             step = pipe.step(frame, now=pipeline_now)
-            if args.debug_roi and pipe.roi_debug is None:
+            if args.debug and pipe.debug is None:
                 pipe.debug_full_frame(frame)
             if not _publish_vision_step(
                 sink,

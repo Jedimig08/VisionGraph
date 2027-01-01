@@ -1,5 +1,8 @@
 # Detection review issues
 
+> **Status 2027-01-01: superseded / historical.** Live truth: `docs/TRANSPORT_FINDINGS.md`, `docs/SHARED_BUILDER_PLAN.md`, `docs/OVERVIEW.md`. Kept for history; do not plan from this file.
+
+
 Review of commit `eac848e` ("adapt detection to resolution, cache
 downscaled variants, and optimize ROI"), 2026-12-25. These are open
 concerns to check, not confirmed bugs. The commit itself is a step in the

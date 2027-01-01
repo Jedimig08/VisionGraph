@@ -295,7 +295,7 @@ class StatsWarningTests(unittest.TestCase):
 
 
 class RoiBootstrapTests(unittest.TestCase):
-    def test_debug_roi_flags_are_available(self):
+    def test_debug_flags_are_available(self):
         args = visiongraph.build_parser().parse_args(
             [
                 "--marker-size-ratio",
@@ -305,7 +305,7 @@ class RoiBootstrapTests(unittest.TestCase):
         )
 
         self.assertEqual(args.marker_size_ratio, 2.0)
-        self.assertTrue(args.debug_roi)
+        self.assertTrue(args.debug)
 
     def test_mode_validation_rejects_invalid_marker_size_ratio(self):
         class FailingParser:
@@ -327,8 +327,8 @@ class RoiBootstrapTests(unittest.TestCase):
         source.frames = [frame, frame.copy()]
         source.reopen = mock.Mock()
         pipe = mock.Mock()
-        pipe.roi_debug = {"status": "bootstrap: 0/5 IDs"}
-        args = SimpleNamespace(debug_roi=False)
+        pipe.debug = {"status": "bootstrap: 0/5 IDs"}
+        args = SimpleNamespace(debug=False)
 
         with (
             mock.patch.object(visiongraph, "ROI_BOOTSTRAP_SECONDS", 0),
@@ -360,11 +360,11 @@ class RoiBootstrapTests(unittest.TestCase):
         source.frames = [frame]
         source.reopen = mock.Mock()
         pipe = mock.Mock()
-        pipe.roi_debug = {"status": "bootstrap: 5/5 IDs"}
+        pipe.debug = {"status": "bootstrap: 5/5 IDs"}
         pipe.bootstrap_step.return_value = SimpleNamespace(
             result=SimpleNamespace(calibrated=True)
         )
-        args = SimpleNamespace(debug_roi=False)
+        args = SimpleNamespace(debug=False)
 
         with mock.patch.object(
             visiongraph, "_publish_vision_step", return_value=True

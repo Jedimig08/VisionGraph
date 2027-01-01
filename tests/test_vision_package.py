@@ -1,6 +1,6 @@
 import unittest
 
-from vision import pipeline, roi
+from vision import pipeline
 from vision.detection import aruco, geometric, subpixel
 from vision.tracking import calibration, pose, tracker
 
@@ -13,7 +13,6 @@ class VisionPackageTests(unittest.TestCase):
         self.assertIs(pipeline.subpixel_refiner, subpixel)
         self.assertIs(aruco.subpixel_refiner, subpixel)
         self.assertIs(pose.subpixel_refiner, subpixel)
-        self.assertIs(aruco.RoiConfig, roi.RoiConfig)
         self.assertIs(pipeline.CALIBRATION_CORNER_IDS, calibration.CALIBRATION_CORNER_IDS)
         self.assertTrue(callable(geometric.find_marker_squares))
 

@@ -1,5 +1,8 @@
 # VisionGraph — Data-Driven Simulator & Control Plan
 
+> **Status 2027-01-01: superseded / historical.** Live truth: `docs/TRANSPORT_FINDINGS.md`, `docs/SHARED_BUILDER_PLAN.md`, `docs/OVERVIEW.md`. Kept for history; do not plan from this file.
+
+
 **Status:** Design only. No implementation code has been written.
 
 ## 1. Core principle

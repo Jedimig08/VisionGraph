@@ -6,7 +6,6 @@ from unittest import mock
 import cv2
 import numpy as np
 
-from vision import roi
 from vision.detection import aruco, geometric, subpixel as subpixel_refiner
 from vision.tracking import calibration
 from vision.tracking.tracker import MarkerTracker
@@ -716,7 +715,7 @@ class GeometricDetectionTests(unittest.TestCase):
     def test_detect_with_priors_uses_roi_geometry(self):
         frame, truth = self.make_frame()
         detector = aruco.ArucoMarkerDetector(
-            roi_config=roi.RoiConfig(corner_box_px=120, carriage_box_px=140)
+            prior_config=aruco.PriorConfig(corner_box_px=120, carriage_box_px=140)
         )
         priors = {mid: pts + np.array([[2.0, -1.0], [-1.0, 2.0], [1.0, 1.0], [-2.0, -1.0]]) for mid, pts in truth.items()}
         corners, ids, rejected = detector.detect(frame, priors=priors)
@@ -731,7 +730,7 @@ class GeometricDetectionTests(unittest.TestCase):
     def test_geometric_roi_carriage_uses_aruco_confirmation_not_black_white(self):
         frame, truth = self.make_frame()
         detector = aruco.ArucoMarkerDetector(
-            roi_config=roi.RoiConfig()
+            prior_config=aruco.PriorConfig()
         )
         prior = truth[4] + np.asarray(
             [[1.0, -1.0], [-1.0, 1.0], [1.0, 1.0], [-1.0, -1.0]]
@@ -746,13 +745,13 @@ class GeometricDetectionTests(unittest.TestCase):
         self.assertIsNotNone(ids)
         self.assertEqual(set(np.asarray(ids).reshape(-1).tolist()), {4})
         self.assertIn(
-            "ArUco", detector.last_roi_debug["confirmations"][4]["reason"]
+            "ArUco", detector.last_debug["confirmations"][4]["reason"]
         )
 
     def test_geometric_roi_uses_corner_subpix_fast_path(self):
         frame, truth = self.make_frame()
         detector = aruco.ArucoMarkerDetector(
-            roi_config=roi.RoiConfig()
+            prior_config=aruco.PriorConfig()
         )
         priors = {
             marker_id: corners.copy() for marker_id, corners in truth.items()
@@ -772,7 +771,7 @@ class GeometricDetectionTests(unittest.TestCase):
         # must not pay for full line-fit refinement.
         frame, truth = self.make_frame()
         detector = aruco.ArucoMarkerDetector(
-            roi_config=roi.RoiConfig()
+            prior_config=aruco.PriorConfig()
         )
         with mock.patch.object(
             detector.cv2,
@@ -796,7 +795,7 @@ class GeometricDetectionTests(unittest.TestCase):
     def test_geometric_roi_unconfirmed_corner_prior_still_falls_back(self):
         frame, truth = self.make_frame()
         detector = aruco.ArucoMarkerDetector(
-            roi_config=roi.RoiConfig()
+            prior_config=aruco.PriorConfig()
         )
         def fallback_locate(_gray, _box, approx_corners=None, config=None):
             return subpixel_refiner.SubpixelRefinement(
@@ -827,7 +826,7 @@ class GeometricDetectionTests(unittest.TestCase):
     def test_geometric_roi_accepts_dark_centered_markers(self):
         frame, truth = self.make_frame()
         detector = aruco.ArucoMarkerDetector(
-            roi_config=roi.RoiConfig()
+            prior_config=aruco.PriorConfig()
         )
         dark_centre = subpixel_refiner.MarkerContrast(
             confirmed=False,
@@ -850,7 +849,7 @@ class GeometricDetectionTests(unittest.TestCase):
     def test_geometric_roi_accepts_dark_centered_marker_after_box_fallback(self):
         frame, truth = self.make_frame()
         detector = aruco.ArucoMarkerDetector(
-            roi_config=roi.RoiConfig()
+            prior_config=aruco.PriorConfig()
         )
         shifted = {
             marker_id: pts + np.asarray([9.0, -9.0])
@@ -870,7 +869,7 @@ class GeometricDetectionTests(unittest.TestCase):
             approx = np.asarray(approx_corners, dtype=np.float64).reshape(-1, 2)
             for marker_id, prior in shifted.items():
                 box_px = (180 if marker_id == 4 else 140) * geometric.detection_scale(frame.shape)
-                bx, by, _bw, _bh = roi._box_for_points(prior, box_px, frame.shape)
+                bx, by, _bw, _bh = aruco.box_for_points(prior, box_px, frame.shape)
                 if np.allclose(approx, prior - np.asarray([bx, by])):
                     return subpixel_refiner.SubpixelRefinement(
                         success=True,
@@ -962,7 +961,7 @@ class GeometricDetectionTests(unittest.TestCase):
     def test_roi_mode_never_calls_full_frame_detector(self):
         frame = np.zeros((100, 100, 3), dtype=np.uint8)
         detector = aruco.ArucoMarkerDetector(
-            roi_config=roi.RoiConfig()
+            prior_config=aruco.PriorConfig()
         )
         prior = np.asarray([[20, 20], [60, 20], [60, 60], [20, 60]], dtype=np.float64)
 
@@ -977,8 +976,8 @@ class GeometricDetectionTests(unittest.TestCase):
         self.assertEqual(missed_corners, [])
         self.assertIsNone(missed_ids)
 
-    def test_roi_config_defaults(self):
-        self.assertEqual(roi.RoiConfig().marker_size_ratio, 1.8)
+    def test_prior_config_defaults(self):
+        self.assertEqual(aruco.PriorConfig().marker_size_ratio, 1.8)
 
 
 class DetectorTests(unittest.TestCase):

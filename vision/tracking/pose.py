@@ -21,7 +21,18 @@ import time
 import numpy as np
 
 from vision.detection import subpixel as subpixel_refiner
-from vision import roi as _roi
+
+def _refine_box_for_corners(corners, frame_shape, margin_px):
+    points = np.asarray(corners, dtype=np.float64).reshape(-1, 2)
+    height, width = frame_shape[:2]
+    x0 = int(math.floor(points.min(axis=0)[0] - float(margin_px)))
+    y0 = int(math.floor(points.min(axis=0)[1] - float(margin_px)))
+    x1 = int(math.ceil(points.max(axis=0)[0] + float(margin_px)))
+    y1 = int(math.ceil(points.max(axis=0)[1] + float(margin_px)))
+    if x0 >= 0 and y0 >= 0 and x1 <= width and y1 <= height:
+        return (x0, y0, x1 - x0, y1 - y0)
+    return None
+
 
 DEFAULT_MARKER_ID = 4
 DEFAULT_ANGLE_PERIOD_DEGREES = 180.0
@@ -279,7 +290,7 @@ class PoseEstimator:
                     )
                 return result
         try:
-            box = _roi.refine_box_for_corners(points, frame.shape, margin)
+            box = _refine_box_for_corners(points, frame.shape, margin)
         except (AttributeError, IndexError, TypeError, ValueError):
             return subpixel_refiner.refine_marker_corners(frame, points, config)
         if box is not None:

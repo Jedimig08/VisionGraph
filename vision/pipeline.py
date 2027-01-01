@@ -9,6 +9,8 @@ import numpy as np
 from vision.detection import subpixel as subpixel_refiner
 from vision.detection.aruco import (
     ArucoMarkerDetector,
+    PriorConfig,
+    box_for_points,
     configure_aruco_params,
     merge_marker_ids,
 )
@@ -18,7 +20,6 @@ from vision.detection.geometric import (
     find_marker_squares,
     select_geometric_candidates,
 )
-from vision.roi import RoiConfig, _box_for_points
 from vision.tracking.calibration import CALIBRATION_CORNER_IDS, output_size_for_area
 from vision.tracking.pose import PoseEstimator, PoseEstimatorConfig
 from vision.tracking.tracker import MarkerTracker
@@ -60,7 +61,7 @@ def make_pose_estimator(area_width, area_height, output_size):
     )
 
 
-def _roi_debug_candidates(candidates, clustered=None, assigned=None):
+def _debug_candidates(candidates, clustered=None, assigned=None):
     clustered_ids = {id(candidate) for candidate in (clustered or [])}
     assigned_by_candidate = {
         id(candidate): int(marker_id)
@@ -110,14 +111,15 @@ class VisionPipeline:
         calibration=None,
         marker_size_ratio=1.8,
         sentinel_enabled=True,
+        debug_enabled=True,
     ):
         self.area_width = float(area_width)
         self.area_height = float(area_height)
         self.output_size = output_size_for_area(
             self.area_width, self.area_height
         )
-        roi_config = RoiConfig(marker_size_ratio=marker_size_ratio)
-        self.detector = ArucoMarkerDetector(roi_config=roi_config)
+        prior_config = PriorConfig(marker_size_ratio=marker_size_ratio)
+        self.detector = ArucoMarkerDetector(prior_config=prior_config)
         self.tracker = make_tracker(self.output_size, calibration)
         self.pose = make_pose_estimator(
             self.area_width, self.area_height, self.output_size
@@ -131,7 +133,9 @@ class VisionPipeline:
         self.bootstrap_ready = False
         self.carriage_seed = None
         self.priors = None
-        self.roi_debug = None
+        self.debug_enabled = bool(debug_enabled)
+        self.debug = None
+        self.last_status = ""
         self._full_check_remaining = 0
         self._prior_misses = {}
 
@@ -217,44 +221,48 @@ class VisionPipeline:
             if marker_id == 4 and self.carriage_seed is None:
                 self.carriage_seed = corners.copy()
                 seed_candidate = candidate
-        entries, entries_by_candidate = _roi_debug_candidates(
-            candidates, list(assigned.values()), assigned
-        )
         boxes = {}
         refinements = {}
-        self.roi_debug = {
-            "mode": "bootstrap",
-            "status": "",
-            "candidates": entries,
-            "boxes": boxes,
-            "refinements": refinements,
-            "priors": {},
-            "confirmations": {},
-            "size_ok": {},
-            "reference_area": reference_area,
-            "carriage_seed": None,
-        }
-        if seed_candidate is not None:
-            self.roi_debug["carriage_seed"] = {
-                "corners": self.carriage_seed.copy(),
-                "reason": "ArUco carriage seed",
+        entries_by_candidate = {}
+        if self.debug_enabled:
+            entries, entries_by_candidate = _debug_candidates(
+                candidates, list(assigned.values()), assigned
+            )
+            self.debug = {
+                "mode": "bootstrap",
+                "status": "",
+                "candidates": entries,
+                "boxes": boxes,
+                "refinements": refinements,
+                "priors": {},
+                "confirmations": {},
+                "size_ok": {},
+                "reference_area": reference_area,
+                "carriage_seed": None,
             }
+            if seed_candidate is not None:
+                self.debug["carriage_seed"] = {
+                    "corners": self.carriage_seed.copy(),
+                    "reason": "ArUco carriage seed",
+                }
+        else:
+            self.debug = None
         scale = detection_scale(frame.shape)
         gray = subpixel_refiner._to_grayscale(frame)
         refiner_cfg = subpixel_refiner.adaptive_config(
             frame.shape,
-            search_radius_px=self.detector.roi_config.search_radius_px,
-            max_corner_shift_px=self.detector.roi_config.max_corner_shift_px,
+            search_radius_px=self.detector.prior_config.search_radius_px,
+            max_corner_shift_px=self.detector.prior_config.max_corner_shift_px,
         )
         for marker_id, candidate in assigned.items():
             marker_id = int(marker_id)
             approx = candidate["corners"]
-            box = _box_for_points(
+            box = box_for_points(
                 approx,
                 (
-                    self.detector.roi_config.carriage_box_px
+                    self.detector.prior_config.carriage_box_px
                     if marker_id == 4
-                    else self.detector.roi_config.corner_box_px
+                    else self.detector.prior_config.corner_box_px
                 )
                 * scale,
                 frame.shape,
@@ -273,42 +281,46 @@ class VisionPipeline:
             success = refined or source == "aruco"
             reason = "" if refined else getattr(located, "reason", "")
             if success and marker_id == 4:
-                self.roi_debug["confirmations"][marker_id] = {
-                    "confirmed": True,
-                    "reason": "ArUco carriage seed",
-                    "contrast": 0.0,
-                    "border_median": 0.0,
-                    "inner_median": 0.0,
-                }
+                if self.debug is not None:
+                    self.debug["confirmations"][marker_id] = {
+                        "confirmed": True,
+                        "reason": "ArUco carriage seed",
+                        "contrast": 0.0,
+                        "border_median": 0.0,
+                        "inner_median": 0.0,
+                    }
             elif success and source == "aruco":
-                self.roi_debug["confirmations"][marker_id] = {
-                    "confirmed": True,
-                    "reason": str(candidate.get("reason") or "ArUco bootstrap fallback"),
-                    "contrast": float(candidate.get("contrast", 0.0)),
-                    "border_median": float(candidate.get("border_median", 0.0)),
-                    "inner_median": float(candidate.get("inner_median", 0.0)),
-                }
+                if self.debug is not None:
+                    self.debug["confirmations"][marker_id] = {
+                        "confirmed": True,
+                        "reason": str(candidate.get("reason") or "ArUco bootstrap fallback"),
+                        "contrast": float(candidate.get("contrast", 0.0)),
+                        "border_median": float(candidate.get("border_median", 0.0)),
+                        "inner_median": float(candidate.get("inner_median", 0.0)),
+                    }
             elif success:
                 measured = subpixel_refiner.confirm_black_white_marker(
                     gray, corners
                 )
                 success = bool(measured.confirmed)
                 reason = measured.reason
-                self.roi_debug["confirmations"][marker_id] = {
-                    "confirmed": success,
-                    "reason": measured.reason,
-                    "contrast": float(measured.contrast),
-                    "border_median": float(measured.border_median),
-                    "inner_median": float(measured.inner_median),
-                }
+                if self.debug is not None:
+                    self.debug["confirmations"][marker_id] = {
+                        "confirmed": success,
+                        "reason": measured.reason,
+                        "contrast": float(measured.contrast),
+                        "border_median": float(measured.border_median),
+                        "inner_median": float(measured.inner_median),
+                    }
             refinements[marker_id] = {
                 "success": success,
                 "reason": reason,
                 "corners": corners.copy(),
             }
-            self.roi_debug["size_ok"][marker_id] = id(candidate) not in {
-                id(item) for item in rejected
-            }
+            if self.debug is not None:
+                self.debug["size_ok"][marker_id] = id(candidate) not in {
+                    id(item) for item in rejected
+                }
             entry = entries_by_candidate.get(id(candidate))
             if entry is not None:
                 entry["refined"] = success
@@ -320,10 +332,12 @@ class VisionPipeline:
             if self.carriage_seed is not None
             else "waiting for ArUco carriage"
         )
-        self.roi_debug["status"] = (
+        self.last_status = (
             f"bootstrap: {len(detections)}/5 IDs from {len(candidates)} candidates "
             f"({refined_count} refined; {seed_status})"
         )
+        if self.debug is not None:
+            self.debug["status"] = self.last_status
         if detections:
             ids = np.asarray(sorted(detections), dtype=np.int32).reshape(-1, 1)
             corners = [detections[int(marker_id)] for marker_id in ids.reshape(-1)]
@@ -331,9 +345,10 @@ class VisionPipeline:
         else:
             corners, ids, rejected_count = [], None, len(rejected)
         result = self.tracker.update(corners, ids, rejected_count, frame.shape, now=now)
-        self.roi_debug["calibration_candidates"] = (
-            self.tracker.calibration_candidate_summary()
-        )
+        if self.debug is not None:
+            self.debug["calibration_candidates"] = (
+                self.tracker.calibration_candidate_summary()
+            )
         estimate = self.pose.update(result, frame=frame, now=now)
         self.seq += 1
         seed_ready = self.carriage_seed is not None
@@ -343,23 +358,28 @@ class VisionPipeline:
                 self.bootstrap_priors = priors
                 self.bootstrap_ready = True
             else:
-                self.roi_debug["status"] += "; waiting for all corner priors"
+                self.last_status += "; waiting for all corner priors"
+                if self.debug is not None:
+                    self.debug["status"] = self.last_status
         elif result.calibrated and not seed_ready:
-            self.roi_debug["status"] += "; corners ready, waiting for carriage seed"
+            self.last_status += "; corners ready, waiting for carriage seed"
+            if self.debug is not None:
+                self.debug["status"] = self.last_status
         return Step(result=result, estimate=estimate, seq=self.seq, now=now)
 
     def finish_bootstrap(self):
         status = "bootstrap failed: no refined priors"
         if self.bootstrap_priors:
             self.priors = dict(self.bootstrap_priors)
-            status = "ROI priors ready"
+            status = "priors ready"
             if self.carriage_seed is not None:
                 self.priors[4] = self.carriage_seed.copy()
-                status = "ROI priors ready; carriage confirmed by ArUco"
+                status = "priors ready; carriage confirmed by ArUco"
             else:
-                status = "ROI priors ready; waiting for ArUco carriage seed"
-        if self.roi_debug is not None:
-            self.roi_debug["status"] = status
+                status = "priors ready; waiting for ArUco carriage seed"
+        self.last_status = status
+        if self.debug is not None:
+            self.debug["status"] = status
         return self.priors
 
     def debug_full_frame(self, frame):
@@ -371,8 +391,8 @@ class VisionPipeline:
             selected = list(assigned.values())
         else:
             selected = _cluster_by_area(candidates)
-        entries, _ = _roi_debug_candidates(candidates, selected, assigned)
-        self.roi_debug = {
+        entries, _ = _debug_candidates(candidates, selected, assigned)
+        self.debug = {
             "mode": "full",
             "status": (
                 f"full-frame: {len(assigned)}/{len(candidates)} confirmed candidates "
@@ -386,7 +406,7 @@ class VisionPipeline:
             "size_ok": {},
             "reference_area": reference_area,
         }
-        return self.roi_debug
+        return self.debug
 
     def step(self, frame, now=None):
         now = time.monotonic() if now is None else now
@@ -448,18 +468,17 @@ class VisionPipeline:
             and (ids is None or sentinel not in set(np.asarray(ids).reshape(-1).tolist()))
         ):
             self._full_check_remaining = 2
-        detector_debug = getattr(self.detector, "last_roi_debug", None)
-        if detector_debug is not None:
-            self.roi_debug = detector_debug
-        else:
-            self.roi_debug = {
-                "mode": "roi",
-                "status": "ROI waiting for priors",
+        if self.debug_enabled:
+            self.debug = getattr(self.detector, "last_debug", None) or {
+                "mode": "geometric",
+                "status": "waiting for priors",
                 "candidates": [],
                 "boxes": {},
                 "refinements": {},
                 "priors": {},
             }
+        else:
+            self.debug = None
         update_kwargs = {"now": now}
         if checked_ids is not None:
             update_kwargs["checked_ids"] = checked_ids
@@ -512,7 +531,8 @@ class VisionPipeline:
         self.bootstrap_priors = None
         self.bootstrap_ready = False
         self.carriage_seed = None
-        self.roi_debug = None
+        self.debug = None
+        self.last_status = ""
         self._full_check_remaining = 0
         self._prior_misses = {}
 

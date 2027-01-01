@@ -24,7 +24,7 @@ class FakeClock:
 
 
 def make_run(mode="geometric", resolution="640x480", fps=30):
-    flags = dict(benchmark.MODES)[mode]
+    flags = benchmark.eval_cases.mode_flags(mode)
     return benchmark.RunSpec(mode, resolution, fps, flags)
 
 
@@ -250,7 +250,7 @@ class MatrixTests(unittest.TestCase):
 
     def test_modes_rotate_per_resolution_fps_pair(self):
         runs = benchmark.build_run_matrix(
-            ["640x480", "800x600"], modes=benchmark.MODES
+            ["640x480", "800x600"], modes=(("geometric", ()),)
         )
         self.assertEqual(runs[0].mode, "geometric")
         self.assertEqual(runs[1].mode, "geometric")
@@ -640,7 +640,7 @@ class VideoMatrixTests(unittest.TestCase):
             "geometric",
             "640x480",
             15.0,
-            dict(benchmark.MODES)["geometric"],
+            benchmark.eval_cases.mode_flags("geometric"),
             video="/tmp/clip.avi",
             video_fps=15.0,
             source_resolution="1280x720",
@@ -676,7 +676,7 @@ class VideoRecorderTests(unittest.TestCase):
             mode,
             "640x480",
             15.0,
-            dict(benchmark.MODES)[mode],
+            benchmark.eval_cases.mode_flags(mode),
             video="/tmp/clip.avi",
             video_fps=15.0,
             source_resolution="640x480",
