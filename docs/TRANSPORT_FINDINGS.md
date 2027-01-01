@@ -16,6 +16,12 @@ Marker area: 210x297 mm.
 Freshness is the binding constraint, not bandwidth or fps alone. A stream
 can deliver 30 fps while every frame is 4+ frames old.
 
+- Request `grayscale=mono` or `grayscale=gl` explicitly; verify gray by
+  spread, not flag or advertised support.
+- Age p50 is a selection criterion alongside dec fps, gap, spread,
+  brightness and precision.
+- Report B step and T step separately. Encoded fps is not decoded fps.
+
 ## Modes and the spread check
 
 | Mode | Request | Path |
@@ -59,24 +65,17 @@ elapsed/uptime (identical there, no sleep offset).
 
 ## Galaxy age: baseline, GL, raw, resolution
 
-Colour camera 2, 1920x1440@30, torch lit, AE, ~8 Mbps formula bitrate:
-age p50 ~137 ms, dec ~30 fps, brightness ~113. Encode-side ~90 ms,
-websocket/decode ~48 ms. Frames are ~4 frames old at pose time before
-detection.
+Camera 2, 1920x1440@30, torch lit, AE: encode-side ~90 ms,
+websocket/decode ~48 ms; frames ~4 frames old at pose time.
 
 | Mode, camera 2 1920x1440@30 lit | dec fps | age p50 |
 |---|---:|---:|
 | colour | 29.95 / 29.97 | 138.1 / 138.4 ms |
 | GL | 29.92 / 29.96 | 175.3 / 170.4 ms |
 
-GL adds ~32-37 ms, almost exactly one frame: the extra
-SurfaceTexture -> shader -> encoder hop. Its only win was ~28% bitrate at
-high Mbps. GL is explicit-only in transport tests
-(`transport_measure.py` defaults mono,colour; `--modes gl` still works).
-
-Raw Y has no encoder queue but 1920x1440 gray is 2.76 MB/frame
-(~660 Mbps at 30 fps) and raw decode measured ~20 fps on Galaxy. Raw is
-not in transport tests; corner capture owns raw as precision reference.
+GL adds ~32-37 ms (extra SurfaceTexture -> shader -> encoder hop) for
+~28% bitrate at high Mbps. Raw Y: 2.76 MB/frame (~660 Mbps at 30 fps),
+decode ~20 fps Galaxy.
 
 Resolution grid, colour camera 2 @30 lit:
 
@@ -124,8 +123,10 @@ Lower bitrate is fresher, higher is staler (Galaxy colour camera 2
 1920x1440@30 lit): 1 Mbps 131.9 ms, 2 Mbps 133.7, 4 Mbps ~135.5-136,
 8 Mbps ~137.6-138.8, 16 Mbps 141.2, 32 Mbps 144.9. About 6 ms from
 8 -> 2 Mbps. Still-scene actual bitrate often sits at the encoder floor
-(~0.87-1.0 Mbps) regardless of configured 2 vs 8 Mbps, so configured
-bitrate is not wire bitrate; measure actual.
+(~0.87-1.0 Mbps) regardless of configured 2 vs 8 Mbps, yet configured
+bitrate still changes age; mechanism unknown (encoder rate-control/queue
+behaviour is the guess, unproven). Configured is not wire bitrate;
+measure actual.
 
 Encoder low-latency keys `KEY_LATENCY=1`, `KEY_PRIORITY=0`,
 `KEY_MAX_B_FRAMES=0` pushed (CommandHub `7d582ba`): Galaxy no effect
@@ -161,9 +162,8 @@ builder; 6 switches verified without restart).
 
 ## Camera 0 vs camera 2
 
-Ignoring FOV, camera 0 wide back is better: ~10 ms fresher AE at
-1920x1440, 1280x720 AE age 111.9 ms, manual settings reach 106-113 ms at
-lower ISO than ultrawide (625-1250 vs 2500, less noise). HAL quantises
+Ignoring FOV, camera 0 wide back is better (table above; 1280x720 AE
+111.9 ms; lower ISO = less noise). HAL quantises
 exposure/ISO into coarse brightness steps; manual values are per-camera
 (camera 2 settings blew out camera 0, brightness 245). Camera 1 front is
 dark, no manual sensor, not feasible for the machine.
@@ -200,9 +200,9 @@ exposure params and the config-switch hang fix.
 
 B step = bootstrap full-frame search before calibration. T step = tracking
 ROI detection after calibration. Never merge them. Tracking is fast
-(~5 ms Galaxy 960x720 H.264 colour); calibration fails above 960x720 on
-the measured scene because markers 0/1 are not reliably detected at high
-resolution (strings/shadow break borders). Fix direction: downscaled
+(~5 ms Galaxy 960x720 H.264 colour); bootstrap fails above 1920x1440
+in evaluate/live scenes because strings in front of markers 0/1 break
+ArUco borders when sharp at high resolution. Fix direction: downscaled
 bootstrap search, full-resolution corner refinement, then ROI-track.
 
 Still-scene image quality vs averaged raw reference: H.264 compression
@@ -213,19 +213,6 @@ need). Motion quality at low bitrate is unmeasured, and low bitrate is
 now also an age lever, so motion + precision must be measured together
 before lowering defaults. Calibrate and run in the same mode; gray/colour
 brightness offsets vs raw differ and are not precision loss.
-
-## Decisions
-
-- Live: H.264 only. Galaxy colour + Y-plane decode; TCL mono gray.
-- GL and raw are not default transport-test modes. GL explicit-only for
-  measuring; raw only as corner-capture precision reference.
-- Request `grayscale=mono` or `grayscale=gl` explicitly; never ambiguous
-  `grayscale=true`. Verify gray by spread, not flag or advertised support.
-- Age p50 is a selection criterion alongside dec fps, gap, spread,
-  brightness and precision. Fps alone chooses stale streams.
-- Manual exposure + low bitrate is a candidate, not a default, until
-  board-scene corner precision holds.
-- Report B step and T step separately. Encoded fps is not decoded fps.
 
 ## Open
 

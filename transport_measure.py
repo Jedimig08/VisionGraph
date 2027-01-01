@@ -198,21 +198,22 @@ def main(argv=None):
     for mode in a.modes.split(","):
         for res in a.res.split(","):
             for fps in map(int, a.fps.split(",")):
-             for bitrate_mbps in ([float(x) for x in a.bitrate_mbps.split(",")] if a.bitrate_mbps else [None]):
-                if a.dry_run:
-                    d = {"dec_fps": fps * 0.99, "enc_fps": fps, "gap_p95_ms": 1000 / fps,
-                         "age_p50_ms": 120.0, "age_p95_ms": 140.0,
-                         "dec_fps_first10s": fps, "dec_fps_last10s": fps,
-                         "spread_median": 0, "bright_median": 100,
-                         "valid": True, "invalid_reasons": []}
-                else:
-                    d = probe_cell(a.hub_url, a.camera_id, res, mode, fps,
-                                   a.warmup, a.seconds, a.torch, bitrate_mbps, a.exposure_ms, a.iso)
-                cell = {"mode": mode, "res": res, "fps": fps, "bitrate_mbps": bitrate_mbps,
-                        "dec_fps": d.get("dec_fps"), "enc_fps": d.get("enc_fps"),
-                        "spread": d.get("spread_median"), "bright": d.get("bright_median"),
-                        "gap_p95_ms": d.get("gap_p95_ms"),
-                        "age_p50_ms": d.get("age_p50_ms"),
+                for bitrate_mbps in ([float(x) for x in a.bitrate_mbps.split(",")] if a.bitrate_mbps else [None]):
+                    if a.dry_run:
+                        d = {"dec_fps": fps * 0.99, "enc_fps": fps, "gap_p95_ms": 1000 / fps,
+                             "age_p50_ms": 120.0, "age_p95_ms": 140.0,
+                             "dec_fps_first10s": fps, "dec_fps_last10s": fps,
+                             "spread_median": 0, "bright_median": 100,
+                             "valid": True, "invalid_reasons": []}
+                    else:
+                        d = probe_cell(a.hub_url, a.camera_id, res, mode, fps,
+                                       a.warmup, a.seconds, a.torch, bitrate_mbps, a.exposure_ms, a.iso)
+                    cell = {"mode": mode, "res": res, "fps": fps, "bitrate_mbps": bitrate_mbps,
+                            "exposure_ms": a.exposure_ms or None, "iso": a.iso or None,
+                            "dec_fps": d.get("dec_fps"), "enc_fps": d.get("enc_fps"),
+                            "spread": d.get("spread_median"), "bright": d.get("bright_median"),
+                            "gap_p95_ms": d.get("gap_p95_ms"),
+                            "age_p50_ms": d.get("age_p50_ms"),
                         "age_p95_ms": d.get("age_p95_ms"),
                         "valid": d.get("valid", False),
                         "invalid_reasons": d.get("invalid_reasons", []), "raw": d}
