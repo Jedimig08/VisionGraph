@@ -93,8 +93,10 @@ same cells, writes all three picks.
 | medium | balanced | manual moderate, formula bitrate |
 | slow | precision first, age gate loose | AE, higher bitrate/res |
 
-Live code selects profile by task: travel fast, drawing slow, general
-medium.
+All profiles are for drawing, at different speed/precision trade-offs:
+fast drawing, medium drawing, slow precise drawing. Relative speeds:
+slow 0.01, medium 0.05, fast 0.15 board-widths/s (starting values,
+tunable).
 
 ## Relative scale
 
@@ -113,14 +115,20 @@ are relative, converted through calibration:
 
 ## Staleness
 
-`max_stale_ms` stays null until carriage speed and allowed error are known:
-`max_stale_ms = allowed_error_mm / carriage_speed_mm_per_s × 1000`,
-with both terms from the relative budget above (equivalently
-`frac / speed_bw_s × 1000`). Per profile once speeds are known.
-Provisional design note only: warn >2 frames old, max 3 frames, caps
-100/150 ms — Galaxy encoder-output age already approaches this, so do not
-enforce yet. Prediction uses measured age (`pose + velocity × age`), not
-the cap.
+Staleness is in milliseconds, never frames: 2 frames at 20 fps is 100 ms,
+at 30 fps 67 ms - frame counts mean nothing without fps. Confirmed
+2027-01-01, max age per profile (first gate, before precision ranking):
+
+| Profile | Speed | Max age | Stale error at cap |
+|---|---|---:|---:|
+| slow | 0.01 bw/s | 200 ms | 0.20% of board width |
+| medium | 0.05 bw/s | 140 ms | 0.70% of board width |
+| fast | 0.15 bw/s | 120 ms | 1.80% of board width |
+
+Stale error = speed x age. Galaxy cam2 AE ~137 ms passes slow/medium,
+fails fast; manual + 2 Mbps ~107-116 ms passes fast (precision
+unproven). Prediction uses measured age (pose + velocity x age), not
+the cap; caps gate chooser picks and live staleness warnings.
 
 ## Known numbers (phone-local, torch lit)
 
