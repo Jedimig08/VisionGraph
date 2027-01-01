@@ -17,6 +17,7 @@ import argparse
 import json
 import statistics
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -99,6 +100,27 @@ def probe_cell(hub_url, camera_id, res, mode, fps, warmup, seconds, torch, bitra
                     "invalid_reasons": [f"torch control failed {e}"]}
     src = sources.h264_source(url, grayscale=False)
     arrivals, spreads, brights, ages, encode_ages, seqs = [], [], [], [], [], []
+    # Threading design (Miguel 2027-01-01): reader thread only reads
+    # frames + records age; analysis thread does spread/brightness on
+    # latest frame only (queue size 1, stale frames dropped).
+    latest = {"frame": None, "seq": -1}
+    latest_lock = threading.Lock()
+    stop_analysis = threading.Event()
+
+    def analysis_loop():
+        seen = -1
+        while not stop_analysis.is_set():
+            with latest_lock:
+                frame, seq = latest["frame"], latest["seq"]
+            if frame is None or seq == seen:
+                stop_analysis.wait(0.005)
+                continue
+            seen = seq
+            spreads.append(channel_spread(frame) if getattr(frame, "ndim", 0) == 3 else 0.0)
+            brights.append(float(frame.mean()))
+
+    analysis_thread = threading.Thread(target=analysis_loop, daemon=True)
+    analysis_thread.start()
     first = measure_start = None
     warm = 0
     # Stats HTTP before/after only: polling inside the read loop stalls
@@ -129,11 +151,14 @@ def probe_cell(hub_url, camera_id, res, mode, fps, warmup, seconds, torch, bitra
                 encode_ages.append(src.last_frame_encode_age_ms)
                 seqs.append(src.last_frame_seq)
             if len(arrivals) % 30 == 1:
-                spreads.append(channel_spread(frame) if getattr(frame, "ndim", 0) == 3 else 0.0)
-                brights.append(float(frame.mean()))
+                with latest_lock:
+                    latest["frame"] = frame
+                    latest["seq"] = len(arrivals)
             if now - measure_start >= seconds:
                 break
     finally:
+        stop_analysis.set()
+        analysis_thread.join(timeout=2)
         src.close()
     st = stats(hub_url) or st
     enc = st.get("encodedFps", st.get("currentFps"))
