@@ -64,8 +64,13 @@ dec/enc fps, spread, brightness, gap p95 (recorded, not scored — age
 supersedes it for freshness; gap stays as burst/stall diagnostic), age p50,
 encode-age p50, seq gaps,
 bitrate/exposure/iso actually requested. Future: detection T-step on captured
-frames, corner deviation when board visible. Age p95 not trusted until
-stats-polling inflation is fixed; rank on p50.
+frames, corner deviation when board visible. Age gate/rank on p95, not p50 (Miguel 2027-01-01: worst-case
+frames are what control feels; p50 recorded for diagnosis only).
+Stats polling removed from read loop 2027-01-01; p95 still ~216 ms
+Galaxy colour 1920x1440@30 torch off (p50 128.8), bursts real.
+Max-age caps were calibrated on p50 and must be recalibrated for
+p95 after pure-read-loop fix + re-measure; provisional p95 caps
+slow ~260 / medium ~200 / fast ~180 ms, not confirmed.
 
 ## Choosing rule
 
@@ -76,7 +81,7 @@ stats-polling inflation is fixed; rank on p50.
    markers 0/1 above 1920x1440 today).
 4. Gates, then rank — no pure weighted score. Precision is a gate, not a
    trade: bootstrap succeeds, corner deviation and jitter under the
-   profile's thresholds. Survivors rank by age p50, then decoded fps.
+   profile's thresholds. Survivors rank by age p95, then decoded fps.
    Weights only if gates leave ties worth breaking.
 5. Clean below target counts at actual fps; encoded fps never substitutes
    for decoded.
@@ -163,7 +168,8 @@ decoder backlog, torch fail, CameraX fallback, mode mismatch),
 fake-gray mono. GL never in grid, explicit measuring only.
 
 Step 2 - age gate, first filter: slow <=200 ms, medium <=140 ms,
-fast <=120 ms (age p50, phone-local).
+fast <=120 ms (caps calibrated on age p50, phone-local;
+recalibrate for p95 gate, see recorded-per-cell note).
 
 Step 3 - precision gates, provisional defaults until board-facing
 corner test, % of board width (A4 297 mm in brackets):
@@ -176,11 +182,11 @@ frame noise. Deviation p95 recorded, gate added after real data.
 Step 4 - rank survivors, age first always, every profile including
 slow (Miguel 2027-01-01: under the age cap is already loose, so
 freshness wins; precision is a gate in step 3, not the ranking).
-Within-5% counts as tie: lowest age p50, then lowest deviation,
+Within-5% counts as tie: lowest age p95, then lowest deviation,
 then lowest jitter, then highest dec fps.
 
 Step 5 - write pick + evidence per camera per profile: settings,
-age p50, dec fps, deviation, jitter, date, cells killed and why.
+age p50+p95, dec fps, deviation, jitter, date, cells killed and why.
 No survivor: relax precision gate first, age cap last, pick marked
 degraded with failed gate named. Never silent, never empty.
 

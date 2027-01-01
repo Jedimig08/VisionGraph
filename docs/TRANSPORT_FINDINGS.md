@@ -18,7 +18,8 @@ can deliver 30 fps while every frame is 4+ frames old.
 
 - Request `grayscale=mono` or `grayscale=gl` explicitly; verify gray by
   spread, not flag or advertised support.
-- Age p50 is a selection criterion alongside dec fps, gap, spread,
+- Age p95 is the selection criterion (Miguel 2027-01-01; p50
+  recorded for diagnosis), alongside dec fps, gap, spread,
   brightness and precision.
 - Report B step and T step separately. Encoded fps is not decoded fps.
 
@@ -54,8 +55,11 @@ VisionGraph `sources.py` matches stamps to decoded frames and exposes
 `last_frame_age_ms`; `transport_measure.py` reports age p50/p95/max,
 encode-age p50 and sequence gaps. Age is only honest phone-local (same
 phone encodes in CommandHub, decodes in Termux, shared clock). Remote
-decode age/fps are invalid for selection. Age p95 is inflated by
-`transport_measure.py`'s own stats polling blocking reads; trust p50 until
+decode age/fps are invalid for selection. Stats polling removed
+from the read loop 2027-01-01 (before/after only, suite 536 passed);
+Galaxy colour 1920x1440@30 torch off then measured age p50 128.8 /
+p95 215.7 ms, so p95 bursts are real, not polling. Gate/rank on p95;
+max-age caps recalibrate from p50 basis. Superseded trust-p50 note:
 polling moves to a thread.
 
 Stamp clock is mode-dependent on Galaxy: colour/mono `presentationTimeUs`
@@ -220,7 +224,8 @@ brightness offsets vs raw differ and are not precision loss.
   and camera 2, including FOV/marker coverage per camera.
 - Pose prediction (pose + velocity x age): next age lever, cancels much
   constant-speed error without reducing age.
-- Fix `transport_measure.py` age p95 inflation (stats polling in thread).
+- Pure read loop in transport_measure (spread/brightness out of
+  loop), re-measure p95, recalibrate max-age caps for p95 gate.
 - Motion quality at low bitrate, measured with precision and age together.
 - Downscaled bootstrap search, then refine at full resolution.
 - Chooser: weigh transport + age + bitrate/precision, short-screen then

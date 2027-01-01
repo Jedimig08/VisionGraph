@@ -101,7 +101,10 @@ def probe_cell(hub_url, camera_id, res, mode, fps, warmup, seconds, torch, bitra
     arrivals, spreads, brights, ages, encode_ages, seqs = [], [], [], [], [], []
     first = measure_start = None
     warm = 0
-    st, last_stats_at, stalled, last_frame_at = {}, 0.0, False, None
+    # Stats HTTP before/after only: polling inside the read loop stalls
+    # frame reads and inflates age p95 with our own waiting time.
+    st = stats(hub_url) or {}
+    stalled, last_frame_at = False, None
     try:
         while True:
             frame = src.read()
@@ -112,11 +115,6 @@ def probe_cell(hub_url, camera_id, res, mode, fps, warmup, seconds, torch, bitra
                 stalled = True
                 break
             last_frame_at = now
-            if now - last_stats_at >= 1.0:
-                fetched = stats(hub_url)
-                if fetched:
-                    st = fetched
-                last_stats_at = now
             if first is None:
                 first = now
             if measure_start is None:
@@ -137,6 +135,7 @@ def probe_cell(hub_url, camera_id, res, mode, fps, warmup, seconds, torch, bitra
                 break
     finally:
         src.close()
+    st = stats(hub_url) or st
     enc = st.get("encodedFps", st.get("currentFps"))
     try:
         enc = float(enc) if enc is not None else None
