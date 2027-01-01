@@ -12,11 +12,11 @@ two places, disagreed, client collected an empty flow. One builder, one key.
 
 ## Per-camera config
 
-Camera 2 first (`galaxy:2`), other cameras added as entries, same shape.
+Camera 2 first (`2`), other cameras added as entries, same shape.
 
 ```json
 "cameras": {
-  "galaxy:2": {
+  "2": {
     "mode": "colour", "res": "1920x1440", "fps": 30,
     "bitrate_mbps": null, "exposure_ms": null, "iso": null,
     "bootstrap_scale": 0.5, "max_stale_ms": null
