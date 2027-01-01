@@ -231,3 +231,24 @@ brightness offsets vs raw differ and are not precision loss.
 - Chooser: weigh transport + age + bitrate/precision, short-screen then
   confirm top cells, per-camera defaults. `transport_measure.py` only
   measures; integrity verdict only, quality judgement is the chooser's.
+
+## Threading design (Miguel, 2027-01-01) - required, not optional
+
+Reading frames and analysing frames are separate threads, always:
+
+- Reader thread: only reads frames and records header age/seq and
+  arrival time. Nothing else. No HTTP stats, no spread, no
+  brightness, no detection. It must never wait on analysis.
+- Analysis thread: spread, brightness, deviation, detection - on
+  frames handed over from the reader.
+- Hand-off queue size 1, latest frame only: analysis drops stale
+  frames instead of queueing them. A queued backlog is fake age.
+- Stats HTTP before/after a cell only, never inside either loop
+  during measurement.
+
+Why: anything in the read loop stalls reads, frames queue unread,
+and measured age includes our own waiting time (stats polling did
+exactly this; spread/brightness sampling is the same class).
+Age p95 is only honest when the reader does nothing but read.
+Same design for live pipeline: capture thread, detection always
+on the latest frame only.
