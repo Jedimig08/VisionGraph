@@ -147,3 +147,84 @@ the cap; caps gate chooser picks and live staleness warnings.
    per camera with evidence.
 4. Board-facing test validates precision (manual exposure) and FOV
    (camera 0 vs 2); only then defaults become real.
+
+## Decision logic (agreed 2027-01-01)
+
+All thresholds are configurable defaults, never hard-coded: profile
+speeds, max age, max deviation, max jitter. They live in ONE global
+profiles section in machine.json, separate from cameras - the numbers
+that pick defaults are not per-camera. Only the picks (chosen
+settings + evidence) are per camera. Builder never overwrites the
+global profiles section; Miguel edits it, or CLI flag overrides one
+run and saves nothing.
+
+Step 1 - kill bad cells (all profiles): integrity invalid (stall,
+decoder backlog, torch fail, CameraX fallback, mode mismatch),
+fake-gray mono. GL never in grid, explicit measuring only.
+
+Step 2 - age gate, first filter: slow <=200 ms, medium <=140 ms,
+fast <=120 ms (age p50, phone-local).
+
+Step 3 - precision gates, provisional defaults until board-facing
+corner test, % of board width (A4 297 mm in brackets):
+slow deviation mean <=0.10% (0.30 mm), jitter std <=0.05% (0.15 mm);
+medium <=0.20% (0.59 mm), <=0.10% (0.30 mm);
+fast <=0.40% (1.19 mm), <=0.20% (0.59 mm).
+Deviation = systematic offset (wrong on average); jitter = frame-to-
+frame noise. Deviation p95 recorded, gate added after real data.
+
+Step 4 - rank survivors, within-5% counts as tie:
+slow lowest deviation, then jitter, then age;
+medium lowest age, then deviation, then dec fps;
+fast lowest age, then dec fps, then jitter.
+
+Step 5 - write pick + evidence per camera per profile: settings,
+age p50, dec fps, deviation, jitter, date, cells killed and why.
+No survivor: relax precision gate first, age cap last, pick marked
+degraded with failed gate named. Never silent, never empty.
+
+Profiles are open-ended: slow/medium/fast are just the three shipped
+defaults. Miguel can add any profile by adding an entry to the global
+profiles section (e.g. "super_fast": speed 0.30 bw/s, max_age_ms 100,
+looser deviation/jitter) or delete one; builder loops over whatever
+profiles exist and writes a pick per profile per camera. No rank_by
+field (removed 2027-01-01): ranking rule is fixed in builder code,
+custom profiles need no code change.
+
+Example machine.json (top half Miguel edits, bottom half builder
+writes; builder never touches profiles):
+
+```json
+{
+  "board": {"width_mm": 297, "height_mm": 210},
+  "profiles": {
+    "slow":       {"speed_bw_s": 0.01, "max_age_ms": 200, "max_deviation_frac": 0.0010, "max_jitter_frac": 0.0005},
+    "medium":     {"speed_bw_s": 0.05, "max_age_ms": 140, "max_deviation_frac": 0.0020, "max_jitter_frac": 0.0010},
+    "fast":       {"speed_bw_s": 0.15, "max_age_ms": 120, "max_deviation_frac": 0.0040, "max_jitter_frac": 0.0020},
+    "super_fast": {"speed_bw_s": 0.30, "max_age_ms": 80,  "max_deviation_frac": 0.0080, "max_jitter_frac": 0.0040}
+  },
+  "cameras": {
+    "2": {
+      "picks": {
+        "slow": {
+          "mode": "colour", "width": 1920, "height": 1440, "fps": 30,
+          "bitrate_mbps": 8, "exposure_ms": null, "iso": null,
+          "measured": {"age_p50_ms": 137.2, "dec_fps": 29.9,
+                       "deviation_frac": 0.0008, "jitter_frac": 0.0004},
+          "degraded": false, "chosen_at": "2027-01-05T14:30:00"
+        },
+        "fast": {
+          "mode": "colour", "width": 1920, "height": 1440, "fps": 30,
+          "bitrate_mbps": 2, "exposure_ms": 4, "iso": 2500,
+          "measured": {"age_p50_ms": 115.8, "dec_fps": 29.8,
+                       "deviation_frac": 0.0035, "jitter_frac": 0.0018},
+          "degraded": false, "chosen_at": "2027-01-05T14:30:00"
+        }
+      }
+    }
+  }
+}
+```
+
+Ranking rule fixed in builder code (no rank_by field): slowest
+profile ranks deviation-first, every other profile age-first.
